@@ -4,6 +4,7 @@ internal static class MonitorStartupCancellationChecks
 {
     internal static async Task RunAsync()
     {
+        await CheckDetachDuringProviderCallAsync();
         WindowTextMonitoringSession? delayedSession = null;
         using (delayedSession = new WindowTextMonitoringSession(new IntPtr(4), workerBodyForChecks: capture =>
         {
@@ -83,6 +84,41 @@ internal static class MonitorStartupCancellationChecks
         }
         finally { callerRelease.Set(); }
         Console.WriteLine("PASS: startup timeout/caller cancellation reject late work and prevent overlapping capture retries until worker cleanup completes.");
+    }
+
+    private static async Task CheckDetachDuringProviderCallAsync()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var session = new WindowTextMonitoringSession(new IntPtr(5), workerBodyForChecks: capture =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(8));
+            capture.Check();
+        });
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var signal = (AutoResetEvent)session.GetType().GetField("_changeSignal", flags)!.GetValue(session)!;
+        var handle = signal.SafeWaitHandle;
+        try
+        {
+            var start = session.StartAsync(CancellationToken.None);
+            Require(entered.Wait(TimeSpan.FromSeconds(2)), "The delayed provider never started.");
+            session.Dispose();
+            try
+            {
+                await start.WaitAsync(TimeSpan.FromSeconds(1));
+                throw new InvalidOperationException("Detaching allowed startup to complete.");
+            }
+            catch (OperationCanceledException) { }
+            await Task.Delay(2100);
+            Require(!handle.IsClosed, "A live provider lost its wake handle during detach.");
+            release.Set();
+            using var lease = await MonitoringCaptureGate.TryEnterAsync(CancellationToken.None);
+            Require(lease is not null && SpinWait.SpinUntil(() => handle.IsClosed, 1000),
+                "Late worker exit leaked the capture gate or wake handle.");
+            session.GetType().GetMethod("SignalChange", flags)!.Invoke(session, ["late-event"]);
+        }
+        finally { release.Set(); }
     }
 
     private static void Require(bool condition, string message)

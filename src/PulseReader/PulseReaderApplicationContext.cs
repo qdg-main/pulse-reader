@@ -661,7 +661,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
         var selectionResult = await _textCapture.CaptureFromWindowAsync(
             sourceWindow,
-            _shutdownCancellation.Token);
+            cancellationToken);
         if (_exiting || !ReferenceEquals(_monitoringSession, session)) return;
         ShowClipboardWarning(selectionResult);
         if (!string.IsNullOrWhiteSpace(selectionResult.Text))
@@ -884,6 +884,8 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
     private void StopMonitoring()
     {
+        // Detaching during the initial hold must also cancel its pending copy.
+        if (_monitoringInitializing) _hotkeyGestureCancellation?.Cancel();
         _manualCaptureCancellation?.Cancel();
         _monitoringIslandPosition = null;
         var session = _monitoringSession;

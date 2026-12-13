@@ -52,13 +52,15 @@ internal sealed class WindowTextMonitoringSession : IDisposable
     private bool _draftQueueInterrupted;
     private int _draftCharacters;
     private bool _draftPrefixEligible = true;
+    private readonly Lock _lifetime = new();
+    private bool _running;
     private bool _disposed;
     private int _editableObservationVersion;
     private string _workerStage = "worker";
     private MonitoringPerformanceDiagnostics.WorkerLease? _performanceWorker;
     private readonly Action<MonitoringCaptureContext>? _workerBodyForChecks;
     private IDisposable? _captureLease;
-    private int _startRequested;
+    private bool _startRequested;
     private volatile bool _startupAbandoned;
     private bool _sourceWindowClosed;
 
@@ -79,7 +81,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         _workerBodyForChecks = workerBodyForChecks;
         _changePolicy = new WindowTextChangePolicy(_fingerprinter, _settleCodexThoughts);
         _publishedUnitFilter = new PublishedWindowTextUnitFilter(_fingerprinter);
-        _worker = new Thread(Run)
+        _worker = new Thread(RunUntilReleased)
         {
             IsBackground = true,
             Name = "Pulse Reader window text monitor"
@@ -106,37 +108,63 @@ internal sealed class WindowTextMonitoringSession : IDisposable
     public async Task<WindowMonitoringStartResult> StartAsync(
         CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (Interlocked.Exchange(ref _startRequested, 1) != 0 || (_worker.ThreadState & ThreadState.Unstarted) == 0)
+        CancellationToken sessionToken;
+        lock (_lifetime)
         {
-            throw new InvalidOperationException("The monitoring session has already started.");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_startRequested) throw new InvalidOperationException("The monitoring session has already started.");
+            _startRequested = true;
+            sessionToken = _cancellation.Token;
         }
-
-        using var startupCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cancellation.Token);
+        using var startupCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken);
         _captureLease = await MonitoringCaptureGate.TryEnterAsync(startupCancellation.Token);
         if (_captureLease is null)
             return WindowMonitoringStartResult.Failure("The previous accessibility capture is still finishing. Wait a moment before trying again.");
-        try { startupCancellation.Token.ThrowIfCancellationRequested(); ObjectDisposedException.ThrowIf(_disposed, this); _worker.Start(); }
+        try
+        {
+            lock (_lifetime)
+            {
+                startupCancellation.Token.ThrowIfCancellationRequested();
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _worker.Start();
+                _running = true;
+            }
+        }
         catch { Interlocked.Exchange(ref _captureLease, null)?.Dispose(); throw; }
         try
         {
-            return await _started.Task.WaitAsync(TimeSpan.FromSeconds(8), cancellationToken);
+            return await _started.Task.WaitAsync(TimeSpan.FromSeconds(8), startupCancellation.Token);
         }
         catch (TimeoutException)
         {
             _startupAbandoned = true;
-            _cancellation.Cancel();
-            _changeSignal.Set();
+            lock (_lifetime)
+                if (!_disposed) _cancellation.Cancel();
             var failure = WindowMonitoringStartResult.Failure("The application did not expose its text quickly enough to begin monitoring.");
             _started.TrySetResult(failure);
             return failure;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (startupCancellation.IsCancellationRequested)
         {
             _startupAbandoned = true;
-            _cancellation.Cancel();
-            _changeSignal.Set();
+            lock (_lifetime)
+                if (!_disposed) _cancellation.Cancel();
             throw;
+        }
+    }
+
+    // UIA calls can outlive the caller's timeout. Only the last owner (the
+    // worker or Dispose) closes the handles, regardless of provider latency.
+    private void RunUntilReleased()
+    {
+        try { Run(); }
+        finally
+        {
+            lock (_lifetime)
+            {
+                _running = false;
+                if (_disposed) ReleaseHandles();
+            }
         }
     }
 
@@ -934,8 +962,12 @@ internal sealed class WindowTextMonitoringSession : IDisposable
 
     private void SignalChange(string signal)
     {
+        lock (_lifetime)
+        {
+            if (_disposed || _cancellation.IsCancellationRequested) return;
+            _changeSignal.Set();
+        }
         _diagnostics?.RecordSignal(signal);
-        _changeSignal.Set();
     }
 
     private static UIA.IUIAutomation CreateAutomation()
@@ -960,33 +992,20 @@ internal sealed class WindowTextMonitoringSession : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_lifetime)
         {
-            return;
+            if (_disposed) return;
+            _disposed = true;
+            _cancellation.Cancel();
+            if (!_running) ReleaseHandles();
         }
+    }
 
-        _disposed = true;
-        _cancellation.Cancel();
-        _changeSignal.Set();
-        if (!_worker.IsAlive)
-        {
-            _fingerprinter.Dispose();
-            _cancellation.Dispose();
-            _changeSignal.Dispose();
-            return;
-        }
-
-        var worker = _worker;
-        var cancellation = _cancellation;
-        var changeSignal = _changeSignal;
-        ThreadPool.QueueUserWorkItem(_ =>
-        {
-            if (worker.Join(TimeSpan.FromSeconds(2)))
-            {
-                cancellation.Dispose();
-                changeSignal.Dispose();
-            }
-        });
+    private void ReleaseHandles()
+    {
+        _fingerprinter.Dispose();
+        _cancellation.Dispose();
+        _changeSignal.Dispose();
     }
 
     private sealed class AutomationSubscriptions
@@ -1007,32 +1026,19 @@ internal sealed class WindowTextMonitoringSession : IDisposable
             UIA.IUIAutomation automation,
             UIA.IUIAutomationElement sourceElement)
         {
-            try
-            {
-                if (StructureRegistered && StructureChanged is not null)
-                {
-                    automation.RemoveStructureChangedEventHandler(sourceElement, StructureChanged);
-                }
+            // A stale handler must not prevent cleanup of the other subscriptions.
+            if (StructureRegistered && StructureChanged is not null)
+                Remove(() => automation.RemoveStructureChangedEventHandler(sourceElement, StructureChanged));
+            if (PropertyRegistered && PropertyChanged is not null)
+                Remove(() => automation.RemovePropertyChangedEventHandler(sourceElement, PropertyChanged));
+            if (AutomationEvent is not null)
+                foreach (var eventId in AutomationEventIds)
+                    Remove(() => automation.RemoveAutomationEventHandler(eventId, sourceElement, AutomationEvent));
 
-                if (PropertyRegistered && PropertyChanged is not null)
-                {
-                    automation.RemovePropertyChangedEventHandler(sourceElement, PropertyChanged);
-                }
-
-                if (AutomationEvent is not null)
-                {
-                    foreach (var eventId in AutomationEventIds)
-                    {
-                        automation.RemoveAutomationEventHandler(
-                            eventId,
-                            sourceElement,
-                            AutomationEvent);
-                    }
-                }
-            }
-            catch (Exception exception) when (IsAutomationException(exception))
+            static void Remove(Action unsubscribe)
             {
-                // The source provider may already have gone away.
+                try { unsubscribe(); }
+                catch (Exception exception) when (IsAutomationException(exception)) { }
             }
         }
     }
