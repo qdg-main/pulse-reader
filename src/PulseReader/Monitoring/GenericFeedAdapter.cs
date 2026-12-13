@@ -9,6 +9,7 @@ internal sealed class GenericFeedAdapter
     internal const int MaximumBlocks = 512;
     internal const int MaximumCharacters = 100_000;
     private WindowTextSnapshot? _previous;
+    private HashSet<string> _clipped = new(StringComparer.Ordinal);
     internal bool HasFeed => _previous is not null;
 
     internal WindowTextSnapshot Read(UIA.IUIAutomation automation, UIA.IUIAutomationElement source,
@@ -94,6 +95,7 @@ internal sealed class GenericFeedAdapter
     private WindowTextSnapshot Suspend()
     {
         _previous = null;
+        _clipped.Clear();
         return WindowTextSnapshot.Unavailable;
     }
 
@@ -106,9 +108,27 @@ internal sealed class GenericFeedAdapter
         var view = "generic:" + kind + ":" + root.Key;
         var blocks = new List<WindowTextBlock>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        // Hidden rows and collapsed content are already part of history. Keep
+        // only their identities, so unveiling them cannot append "new" text.
+        var clipped = new HashSet<string>(StringComparer.Ordinal);
+        var sameView = _previous?.Context?.ViewKey == view;
+        bool HasReveal(CachedCodexTranscriptNode node)
+        {
+            if (node.Hidden)
+            {
+                clipped.Add(node.Key);
+                return false;
+            }
+            if (sameView && _clipped.Contains(node.Key)) return true;
+            if (UnsafeNode(node) || node.Type == 50030) return false;
+            foreach (var child in node.Children)
+                if (HasReveal(child)) return true;
+            return false;
+        }
         var characters = 0;
         foreach (var row in root.Children)
         {
+            if (HasReveal(row)) return Suspend();
             if (row.Hidden || kind == "feed" && row.Role != "article"
                 || kind == "messages" && row.Type != 50007) continue;
             var text = Body(row);
@@ -125,6 +145,7 @@ internal sealed class GenericFeedAdapter
         var snapshot = new WindowTextSnapshot(blocks, Context: new(view));
         var previous = _previous;
         _previous = snapshot;
+        _clipped = clipped;
         if (previous?.Context?.ViewKey != view) return snapshot;
 
         // Generic providers have no authoritative message IDs or live-edge marker.

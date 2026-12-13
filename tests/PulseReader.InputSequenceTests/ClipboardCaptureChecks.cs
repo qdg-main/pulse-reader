@@ -12,6 +12,17 @@ internal static class ClipboardCaptureChecks
 
     public static async Task RunAsync()
     {
+        var directCopySent = false;
+        var changedDuringClear = new FakeCapturePlatform
+        {
+            AfterClear = platform => platform.ForegroundWindow = (IntPtr)303,
+            PostCopyAction = _ => directCopySent = true
+        };
+        var abandoned = await CaptureAsync(changedDuringClear);
+        Assert(!directCopySent && changedDuringClear.SendCopyCalls == 0
+            && abandoned.Text is null && changedDuringClear.CurrentText == FakeCapturePlatform.OriginalText,
+            "A focus change during clipboard setup still sent a direct copy.");
+
         var switched = new FakeCapturePlatform
         {
             PostCopyAction = platform => platform.ForegroundWindow = (IntPtr)303,
@@ -413,6 +424,8 @@ internal static class ClipboardCaptureChecks
 
         public string? ExternalTextAfterStableRead { get; init; }
 
+        public Action<FakeCapturePlatform>? AfterClear { get; init; }
+
         public Action<FakeCapturePlatform>? PostCopyAction { get; init; }
 
         public Action<FakeCapturePlatform>? SendCopyAction { get; init; }
@@ -471,6 +484,7 @@ internal static class ClipboardCaptureChecks
         {
             ClearCalls++;
             ReplaceClipboard(null);
+            AfterClear?.Invoke(this);
         }
 
         public string? ReadClipboardText()

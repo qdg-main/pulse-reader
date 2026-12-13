@@ -99,7 +99,15 @@ internal sealed class SelectedTextCaptureService
                 clipboardChanged = true;
                 expectedSequence = clearResult.SequenceNumber;
 
-                var postedCopySent = _platform.PostCopyMessage(selectedControlWindow);
+                // Snapshot and clear can both yield while a different window
+                // becomes active. Abort both copy routes, but still restore.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_platform.GetForegroundWindowHandle() != selectedApplicationWindow)
+                {
+                    automationAllowed = false;
+                    error = "The original application is no longer active.";
+                }
+                var postedCopySent = automationAllowed && _platform.PostCopyMessage(selectedControlWindow);
                 var postedObservation = CopiedTextObservation.Unchanged(expectedSequence);
                 if (postedCopySent)
                 {
@@ -120,7 +128,7 @@ internal sealed class SelectedTextCaptureService
                     }
                 }
 
-                if (selectedText is null
+                if (automationAllowed && selectedText is null
                     && (!postedCopySent || !postedObservation.ClipboardChanged))
                 {
                     if (_platform.GetClipboardSequenceNumber() != expectedSequence)

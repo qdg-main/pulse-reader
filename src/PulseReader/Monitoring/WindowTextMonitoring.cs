@@ -448,6 +448,14 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         var changes = _changePolicy.Process(snapshot, rawChanges, now);
         if (_changePolicy.ResponseCycleStarted)
         {
+            // Queued speech has its own lifetime, but an unfinished sentence
+            // cannot be spliced onto a new response, even in the same view.
+            if (ConversationMessageKey.IsKnown(snapshot.ResponseCycleKey))
+            {
+                _accumulator.Clear();
+                _pendingRequiresBoundary = false;
+                lastChangeAt = DateTimeOffset.MinValue;
+            }
             if (!TryCarryT3DraftIntoFinal(snapshot, rawChanges)) ResetDraftProgress();
             _publishedUnitFilter.StartResponseCycle();
             _completedResponsePublished = false;

@@ -49,6 +49,17 @@ internal static class ReadingAreaChecks
             Require(!MonitoringCaptureRouter.CanUseGeneric(process, false), "Known application fell through to generic capture.");
         Require(!MonitoringCaptureRouter.CanUseGeneric("other", true), "Lost transcript widened a known session.");
 
+        var clipped = new GenericFeedAdapter();
+        clipped.Observe(Log(first, second with { Hidden = true }), "log");
+        Require(clipped.Observe(Log(first, second), "log").Context?.ViewKey == "",
+            "Revealing a previously clipped historical message looked like a new arrival.");
+        var collapsed = new GenericFeedAdapter();
+        var wrapper = Log(first, second with { Hidden = true }) with { Key = "row", Role = "group" };
+        collapsed.Observe(Log(wrapper), "log");
+        Require(collapsed.Observe(Log(wrapper with { Children = [first, second] }), "log").Context?.ViewKey == "",
+            "Expanding hidden text in an old row was treated as streamed prose.");
+        CheckTurnBoundary();
+
         var oversized = new WindowTextAccumulator();
         try
         {
@@ -79,6 +90,27 @@ internal static class ReadingAreaChecks
             && messages.TimeUntilReady(epoch.AddSeconds(1)) == TimeSpan.Zero, "Missing discrete message deadline.");
         await CheckPlaybackOutcomesAsync();
         Console.WriteLine("PASS: confirmed feeds, silent transitions, capture budgets, discrete deadlines and playback outcomes.");
+    }
+
+    private static void CheckTurnBoundary()
+    {
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        WindowTextSnapshot Frame(string id, string body)
+        {
+            var key = "lmstudio-message:" + id;
+            return new([new(key + ":working", body, key, IsAggregate: true)],
+                ResponseCycleKey: key, Context: new("lmstudio:chat"));
+        }
+        session.EstablishBaseline(new([], Context: new("lmstudio:chat")), now);
+        session.ProcessSnapshot(Frame("first", "An incomplete thought from the previous turn"), now, ref last);
+        session.ProcessSnapshot(Frame("second", "A fresh answer to the next question."), now.AddSeconds(1), ref last);
+        session.ProcessSettled(now.AddSeconds(6), ref last);
+        Require(spoken.SequenceEqual(["A fresh answer to the next question."]),
+            "An unfinished draft crossed into the next response.");
     }
 
     private static async Task CheckPlaybackOutcomesAsync()
