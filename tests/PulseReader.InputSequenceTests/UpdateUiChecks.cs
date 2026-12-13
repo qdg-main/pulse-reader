@@ -5,6 +5,8 @@ using PulseReader.Configuration;
 using PulseReader.Hotkeys;
 using PulseReader.Settings;
 using PulseReader.Speech;
+using PulseReader.Tray;
+using PulseReader.Updates;
 
 internal static class UpdateUiChecks
 {
@@ -13,6 +15,7 @@ internal static class UpdateUiChecks
         CheckConfigurationPersistence();
         RunSta(CheckSettings);
         RunSta(CheckBadge);
+        RunSta(CheckUpdateOwnership);
         Console.WriteLine("PASS: automatic update defaults, persistence, settings rollback, scrolling, and tray badges validate.");
     }
 
@@ -41,6 +44,56 @@ internal static class UpdateUiChecks
         {
             if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
         }
+    }
+
+    private sealed class NoReleaseHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+        }
+    }
+
+    private static void CheckUpdateOwnership()
+    {
+        var root = Directory.CreateTempSubdirectory("pulse-controller-");
+        try
+        {
+            using var tray = new TrayMenuForm("Ctrl + Shift + Space");
+            using var icon = new NotifyIcon { Visible = false };
+            using var shutdown = new CancellationTokenSource();
+            var handler = new NoReleaseHandler();
+            TrayUpdateController Create(NoReleaseHandler transport) => new(new UpdateClient(transport), tray, icon, null,
+                shutdown.Token, (_, _, _) => throw new InvalidOperationException("Unexpected update warning."),
+                () => throw new InvalidOperationException("A check must not exit the reader."),
+                true, root.FullName, new UpdateCheckStateStore(Path.Combine(root.FullName, "update-check.json")));
+            using (var unpackaged = Create(new NoReleaseHandler()))
+                Assert(unpackaged.Mode == UpdateMenuMode.Unsupported && !unpackaged.TimerEnabled,
+                    "An unpackaged reader enabled the updater.");
+            File.WriteAllText(Path.Combine(root.FullName, "dependency-inventory.json"),
+                System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    SchemaVersion = 1,
+                    AppVersion = UpdateVersionPolicy.Normalize(typeof(TrayUpdateController).Assembly.GetName().Version!).ToString(),
+                    Variant = "win-x64"
+                }));
+            using var controller = Create(handler);
+            Assert(controller.TimerEnabled && controller.Mode == UpdateMenuMode.Idle, "Missing startup check.");
+            controller.SetAutomaticChecks(false);
+            Assert(!controller.TimerEnabled, "Update opt-out did not stop the timer.");
+            tray.ActivateForTest(TrayMenuCommand.Update);
+            Assert(handler.Calls == 1 && controller.Operation is { IsCompletedSuccessfully: true, Result: false }
+                && controller.Mode == UpdateMenuMode.Idle && controller.Offer is null,
+                "A manual check did not complete once through the controller.");
+            controller.SetAutomaticChecks(true);
+            shutdown.Cancel();
+            Assert(controller.DrainAsync().IsCompleted && !controller.TimerEnabled, "Update shutdown did not drain.");
+            tray.ActivateForTest(TrayMenuCommand.Update);
+            Assert(handler.Calls == 1, "A tray check started during shutdown.");
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static void CheckSettings()
