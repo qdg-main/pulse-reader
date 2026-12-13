@@ -45,6 +45,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
     private string _draftResponseKey = "";
     private const int MaximumDraftUnits = 512;
     private string _t3ViewKey = "";
+    private long _playbackTurn;
     private string? _t3PausedResponse;
     private string _t3DraftPromptHash = "";
     private DraftPlayback? _t3DraftPlayback;
@@ -462,13 +463,19 @@ internal sealed class WindowTextMonitoringSession : IDisposable
             PublishDiscordMessages(now);
             return;
         }
-        if (snapshot.T3StartsContinuation)
+        // Only a confirmed handoff in the same view can close an earlier
+        // final. Redraws and view switches never authorize old content.
+        var handoff = snapshot.T3StartsContinuation
+            || (_t3ViewKey.Length > 0 && snapshot.T3HasNewPrompt && _changePolicy.StartsNewResponse(snapshot));
+        if (handoff)
         {
-            // A fresh working row after the old final is a confirmed boundary.
             // Hand off a pending final before the new cycle clears settlement.
             var priorFinal = _changePolicy.ConfirmPendingFinal();
-            _diagnostics?.RecordAcceptedChanges("t3-continuation", priorFinal);
+            _diagnostics?.RecordAcceptedChanges("t3-handoff", priorFinal);
             AppendChanges(priorFinal, ref lastChangeAt);
+            // Preserve a settled final or an unchanged reply still mounted
+            // above the new prompt. Unconfirmed drafts remain replaceable.
+            if (_completedResponsePublished || snapshot.T3PreviousReplyConfirmed) _playbackTurn++;
         }
         _t3ResponseHistory.ObservePrompt(snapshot);
         var rawChanges = _tracker.Update(snapshot);
@@ -635,7 +642,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 _diagnostics?.RecordPublishedUnits(finalUnits.Take(finalOffset).Skip(earlierOpening?.Length ?? 0)
                     .Concat(finalUnits.Skip(finalOffset + commonPrefix)).ToArray());
                 TextAvailable?.Invoke(this, new MonitoredTextEventArgs("", beginsCompletedResponse: true,
-                    contextVersion: ContextVersion, completedRevision: revision));
+                    contextVersion: ContextVersion, completedRevision: revision, playbackTurn: _playbackTurn));
             }
             else
             {
@@ -768,7 +775,8 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                     publishableUnits[index],
                     beginsCompletedResponse && index == 0,
                     ContextVersion, isDiscreteMessage: !deduplicate,
-                    playbackFinished: playback is null ? null : () => playback.MarkFinished(draftIndex)));
+                    playbackFinished: playback is null ? null : () => playback.MarkFinished(draftIndex),
+                    playbackTurn: _playbackTurn));
         }
         return publishedIndices;
     }

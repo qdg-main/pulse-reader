@@ -162,6 +162,12 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             PlaybackIslandChecks.Run();
             return;
         }
+        if (args is ["--t3-playback-check" or "--t3-return-check", var targetWindow, var corpusFile])
+        {
+            await T3LiveCaptureChecks.CheckPlaybackAsync(new IntPtr(long.Parse(targetWindow)), corpusFile,
+                requireReturn: args[0] == "--t3-return-check");
+            return;
+        }
         if (args.Length == 2 && args[0] == "--t3-scope-check")
         {
             T3LiveCaptureChecks.Inspect(new IntPtr(long.Parse(args[1])));
@@ -362,7 +368,7 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         }
         if (args is ["--t3-monitoring-checks"])
         {
-            T3MonitoringChecks.Run();
+            await T3MonitoringChecks.RunAsync();
             return;
         }
         if (args.Contains("--window-monitoring-checks", StringComparer.OrdinalIgnoreCase))

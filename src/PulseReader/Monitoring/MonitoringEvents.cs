@@ -14,10 +14,12 @@ internal sealed class MonitoredTextEventArgs(
     bool isDiscreteMessage = false,
     SpeechRequest? speechRequest = null,
     CompletedResponseRevision? completedRevision = null,
-    Action? playbackFinished = null) : EventArgs
+    Action? playbackFinished = null,
+    long playbackTurn = 0) : EventArgs
 {
     public CompletedResponseRevision? CompletedRevision { get; } = completedRevision;
     public SpeechRequest? SpeechRequest { get; } = speechRequest;
+    public long PlaybackTurn { get; } = playbackTurn;
     public Action? PlaybackFinished { get; } = playbackFinished;
     public bool IsDiscreteMessage { get; } = isDiscreteMessage;
     public long ContextVersion { get; } = contextVersion;

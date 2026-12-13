@@ -37,7 +37,8 @@ internal sealed record WindowTextSnapshot(
     string T3PromptHash = "",
     bool T3HasNewPrompt = false,
     bool T3StartsContinuation = false,
-    bool T3CapturePaused = false)
+    bool T3CapturePaused = false,
+    bool T3PreviousReplyConfirmed = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
 

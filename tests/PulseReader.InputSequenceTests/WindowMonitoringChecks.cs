@@ -29,7 +29,7 @@ internal static class WindowMonitoringChecks
         CachedCodexTranscriptChecks.Run();
         DiscordMonitoringChecks.Run();
         await LmStudioMonitoringChecks.RunAsync();
-        T3MonitoringChecks.Run();
+        await T3MonitoringChecks.RunAsync();
         await CheckThinkingPanelPlaybackAsync();
         CheckConversationContextTransitions();
         CheckConversationContextBaseline();

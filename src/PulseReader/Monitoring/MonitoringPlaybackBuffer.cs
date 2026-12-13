@@ -45,16 +45,16 @@ internal sealed class MonitoringPlaybackBuffer
         if (eventArgs.CompletedRevision is { } revision)
         {
             queue.ReconcileCompletedResponse(revision.DraftUnits, revision.FinalUnits, revision.PublishedDraftIndices,
-                revision.DraftPrefixOffset, revision.FinalPrefixOffset, revision.EarlierOpening);
+                revision.DraftPrefixOffset, revision.FinalPrefixOffset, revision.EarlierOpening, eventArgs.PlaybackTurn);
         }
         else if (eventArgs.BeginsCompletedResponse)
         {
-            queue.EnqueueCompletedResponse(eventArgs.Text);
+            queue.EnqueueCompletedResponse(eventArgs.Text, eventArgs.PlaybackTurn);
         }
         else
         {
             queue.EnqueueMonitoredText(eventArgs.Text, eventArgs.IsDiscreteMessage, eventArgs.SpeechRequest,
-                eventArgs.PlaybackFinished);
+                eventArgs.PlaybackFinished, eventArgs.PlaybackTurn);
         }
     }
 }

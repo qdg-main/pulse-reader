@@ -2,7 +2,7 @@ using PulseReader.Monitoring;
 
 internal static class T3MonitoringChecks
 {
-    internal static void Run()
+    internal static async Task RunAsync()
     {
         const string opening = "This assistant update is ready.";
         const string finalFirst = "The final reply starts here.";
@@ -72,6 +72,8 @@ internal static class T3MonitoringChecks
         CheckCompactionDoesNotReplayWorkingReply();
         CheckSlowThreadLoad();
         CheckTabSwitchReusesTimeline();
+        CheckLaunchedThreadRoutes();
+        CheckAgentPromptCards();
         CheckHistoricalOpeningOnWorkingRedraw();
         CheckBulkReplayAcrossResponseCycles();
         CheckOneWordOnWorkingRedraw();
@@ -91,10 +93,114 @@ internal static class T3MonitoringChecks
         CheckScrollingPreservesFinalPlayback();
         CheckImagePreviewPreservesFinalPlayback();
         CheckFreshVerbatimRecap();
+        await CheckQueuedRepliesAsync(early: true);
+        await CheckQueuedRepliesAsync(early: false);
+        await CheckQueuedRepliesAsync(early: true, continuousGeneration: true);
+        await CheckCrossTurnRevisionAsync();
         Console.WriteLine("PASS: T3 scoped monitoring, working/final handoff, virtualized prompt continuity, and silent history.");
 
         WindowTextSnapshot Read(string key, bool generating, params CachedCodexTranscriptNode[] nodes)
             => adapter.ReadFrame(Root(key, nodes), key, atLiveEdge: true, generating, fingerprint);
+    }
+
+    private static async Task CheckCrossTurnRevisionAsync()
+    {
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        const string same = "Both replies deliberately start with the same long opening sentence.";
+        queue.Pause();
+        queue.EnqueueCompletedResponse(same, playbackTurn: 1);
+        queue.EnqueueMonitoredText("End of the first answer.", playbackTurn: 1);
+        queue.EnqueueMonitoredText(same, playbackTurn: 2);
+        queue.EnqueueMonitoredText("Obsolete draft.", playbackTurn: 2);
+        queue.ReconcileCompletedResponse([same, "Obsolete draft."], [same, "Revised answer."], playbackTurn: 2);
+        queue.Resume();
+        foreach (var sentence in new[] { same, "End of the first answer.", same, "Revised answer." })
+        {
+            if (await speech.TakeStartedAsync() != sentence) throw new InvalidOperationException("Revision crossed T3 turn boundaries.");
+            speech.Complete();
+        }
+    }
+
+    private static async Task CheckQueuedRepliesAsync(bool early, bool continuousGeneration = false)
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        queue.Pause();
+        var published = new List<string>();
+        session.TextAvailable += (_, item) =>
+        {
+            published.Add(item.Text);
+            MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, item);
+        };
+        var adapter = new T3ConversationAdapter();
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        WindowTextSnapshot Read(bool active, params CachedCodexTranscriptNode[] nodes)
+            => adapter.ReadFrame(Root("list", nodes), "current", true, active, fp);
+        void Advance(int milliseconds, WindowTextSnapshot snapshot)
+        {
+            now = now.AddMilliseconds(milliseconds);
+            session.ProcessSnapshot(snapshot, now, ref last);
+            session.ProcessSettled(now, ref last);
+        }
+        var a = User("first", "First question.");
+        var b = User("next", "The next question.");
+        string[] expected = ["The first result is ready.", "There is more in the first answer.", "The second result is ready."];
+        var reply = Assistant("a", Text(expected[0]), Text(expected[1]));
+        var next = Assistant("b", Text(expected[2]));
+        session.EstablishBaseline(Read(true, a), now);
+        Advance(100, Read(continuousGeneration, a, reply));
+        if (!early) Advance(2000, Read(false, a, reply));
+        Advance(197, Read(true, a, reply, b));
+        Advance(100, Read(false, a, reply, b, next));
+        Advance(2000, Read(false, a, reply, b, next));
+        if (!published.SequenceEqual(expected)) throw new InvalidOperationException("A fresh prompt erased a settling answer.");
+        if (queue.State.PendingItemCount != expected.Length) throw new InvalidOperationException("The second final discarded queued sentences.");
+        queue.Resume();
+        foreach (var sentence in expected)
+        {
+            if (await speech.TakeStartedAsync() != sentence) throw new InvalidOperationException("T3 turns played out of order.");
+            speech.Complete();
+        }
+    }
+
+    private static void CheckAgentPromptCards()
+    {
+        using var fp = new WindowTextFingerprinter();
+        var adapter = new T3ConversationAdapter();
+        var heading = Heading("Sender thread");
+        var sender = Node("label", "", "", 50020, [], heading.Text);
+        var card = Node("card", "flex w-full text-left", "button", 50000, [sender, Text("Private prompt.")]);
+        var prompt = Node("prompt", "text-message-foreground bg-message", "group", 50026, [heading, card]);
+        var reply = Assistant("reply", Text("Only this reply is eligible."));
+        WindowTextSnapshot Read(CachedCodexTranscriptNode label) =>
+            adapter.ReadFrame(Root("list", label, reply), "test", true, false, fp);
+        if (Read(prompt with { Children = [Heading("Unrelated"), card] }).Blocks.Count != 0)
+            throw new InvalidOperationException("An unverified sender became a prompt.");
+        var snapshot = Read(prompt);
+        if (snapshot.Blocks is not [{ Text: "Only this reply is eligible." }]
+            || snapshot.T3PromptHash != fp.CreateTextHash("Private prompt."))
+            throw new InvalidOperationException("Agent prompt lost its identity or leaked into T3 speech.");
+    }
+
+    private static void CheckLaunchedThreadRoutes()
+    {
+        const string env = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        const string route = "t3code://app/#/" + env + "/";
+        var id = new string('a', 64);
+        string Read(string suffix) => T3ConversationAdapter.GetThreadKey(route + suffix);
+        var expected = env + "/mcp:launch:" + id;
+        if (Read("mcp%3Alaunch%3A" + id) != expected || Read("mcp:launch:" + id + "?tab=1") != expected
+            || Read("mcp%3alaunch%3a" + id) != expected
+            || Read("mcp:launch:" + new string('b', 64)) == expected)
+            throw new InvalidOperationException("T3 launched conversation identity was missing or conflated.");
+        foreach (var other in new[] { "mcp:launch:" + id[1..], "mcp:launch:" + id + "f",
+            "mcp:launch:" + id[1..] + "z", "mcp%253Alaunch%253A" + id, "mcp:other:" + id,
+            "mcp:launch:" + id + "%2Fsettings", "mcp:launch:" + id + "/activity", "settings" })
+            if (Read(other).Length != 0) throw new InvalidOperationException("An unrelated route was accepted.");
     }
 
     private static void CheckTabSwitchReusesTimeline()

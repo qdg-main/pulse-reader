@@ -28,6 +28,9 @@ internal sealed class WindowTextChangePolicy
         _codexThoughtSettlement?.EstablishBaseline(snapshot, now);
     }
 
+    internal bool StartsNewResponse(WindowTextSnapshot snapshot) =>
+        snapshot.ResponseCycleKey.Length > 0 && snapshot.ResponseCycleKey != _responseCycleKey;
+
     public bool ResponseCycleStarted { get; private set; }
 
     public void ObserveEditableFingerprints(
@@ -50,7 +53,7 @@ internal sealed class WindowTextChangePolicy
         // response waiting in the settlement gate. Generic streams retain the
         // editable-submission heuristic and echo suppression still runs above.
         ResponseCycleStarted = snapshot.ResponseCycleKey.Length == 0 && _echoFilter.SubmissionDetected;
-        if (snapshot.ResponseCycleKey.Length > 0 && snapshot.ResponseCycleKey != _responseCycleKey)
+        if (StartsNewResponse(snapshot))
         {
             ResponseCycleStarted = true;
             _responseCycleKey = snapshot.ResponseCycleKey;
