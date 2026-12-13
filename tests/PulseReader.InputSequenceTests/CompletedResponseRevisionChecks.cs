@@ -16,7 +16,10 @@ internal static class CompletedResponseRevisionChecks
         await CheckT3HandoffAcrossCaptureBoundaryAsync(suspended: true, interruptOpening: true);
         CheckAlignmentSearch();
         foreach (var mode in new[] { "speaking", "spoken", "pending", "preparing" })
+        {
             await CheckSingleStreamedOpeningAsync(mode);
+            await CheckSingleStreamedOpeningAsync(mode, singleSentence: true);
+        }
         await CheckSingleStreamedOpeningAsync("spoken", newTurn: true);
         await CheckFinalOpeningAfterEarlierThoughtsAsync();
         await CheckFinalOpeningAfterEarlierThoughtsAsync(prependIntroduction: true);
@@ -179,7 +182,7 @@ internal static class CompletedResponseRevisionChecks
         }
     }
 
-    private static async Task CheckSingleStreamedOpeningAsync(string mode, bool newTurn = false)
+    private static async Task CheckSingleStreamedOpeningAsync(string mode, bool newTurn = false, bool singleSentence = false)
     {
         const string thought = "I am checking the earlier synthetic evidence.";
         const string opening = "This completed response is now ready.";
@@ -188,7 +191,7 @@ internal static class CompletedResponseRevisionChecks
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
         session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
-        const string cycle = "codex-message:single-final-opening";
+        var cycle = singleSentence ? "t3-message:single-final" : "codex-message:single-final-opening";
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         void Working(string body) => session.AppendChanges([new(body, true, true, cycle + ":working",
@@ -207,7 +210,7 @@ internal static class CompletedResponseRevisionChecks
             await WaitUntilAsync(() => !queue.State.IsSpeaking);
         }
         var finalKey = (newTurn ? "codex-message:different-turn" : cycle) + ":answer";
-        session.AppendChanges([new(opening + " " + ending, true, true, finalKey,
+        session.AppendChanges([new(singleSentence ? opening : opening + " " + ending, true, true, finalKey,
             ContainerKey: finalKey, GroupKey: finalKey, IsFinalResponse: true)], ref changedAt);
         if (mode == "preparing")
         {
@@ -216,8 +219,9 @@ internal static class CompletedResponseRevisionChecks
         }
         if (mode is "speaking" or "preparing") speech.Complete();
         if (mode == "pending") queue.Resume();
-        await DrainAsync(speech, queue, mode == "pending" || newTurn ? [opening, ending] : [ending]);
-        Equal(speech.StartedCount, newTurn ? 4 : 3);
+        string[] remaining = mode == "pending" || newTurn ? [opening] : [];
+        await DrainAsync(speech, queue, singleSentence ? remaining : [.. remaining, ending]);
+        Equal(speech.StartedCount, singleSentence ? 2 : newTurn ? 4 : 3);
     }
 
     private static async Task CheckNewIntroductionOrderingAsync(string mode)
