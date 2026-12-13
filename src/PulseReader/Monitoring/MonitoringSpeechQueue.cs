@@ -33,7 +33,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     private readonly WindowTextFingerprinter _fingerprinter = new();
     private readonly Queue<MonitoringSpeechItem> _manualItems = new();
     private readonly Queue<MonitoringSpeechItem> _monitoredItems = new();
-    private readonly SemaphoreSlim _itemAvailable = new(0);
+    // Signals mean "recheck the queue", not one permit per sentence.
+    private readonly SemaphoreSlim _itemAvailable = new(0, 1);
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _worker;
     private MonitoringSpeechItem? _currentItem;
@@ -363,7 +364,15 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     public void StopCurrentSpeech()
     {
         if (TryStopManualPlayback()) return;
-        _speech.Stop();
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            // Invalidate even a dequeued item that hasn't reached the backend
+            // yet. A late start must not count as completion or revive speech.
+            if (_currentItem is { Kind: not MonitoringSpeechItemKind.Manual } current)
+                _supersededMonitoringItem = current;
+            _speech.Stop();
+        }
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -453,7 +462,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
             {
                 _manualItems.Enqueue(item);
                 if (_paused && _currentItem is { Kind: not MonitoringSpeechItemKind.Manual } current
-                    && !ReferenceEquals(current, _yieldedForManual))
+                    && CanPlayLocked(current))
                 {
                     // An already-paused sentence cannot reach the usual unit
                     // boundary. Park it for explicit monitor resume instead.
@@ -590,6 +599,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 var result = start is null ? SpeechStartResult.CanceledResult : await start;
                 lock (_stateLock)
                 {
+                    if (_disposed) return;
                     if (!CanPlayLocked(item))
                     {
                         if (result.Started) _speech.Stop();
@@ -690,29 +700,9 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 }
             }
 
-            await WaitForQueueChangeOrDelayAsync(monitoredDelay, cancellationToken);
+            await _itemAvailable.WaitAsync(
+                TimeSpan.FromMilliseconds(Math.Ceiling(monitoredDelay.TotalMilliseconds)), cancellationToken);
         }
-    }
-
-    private async Task WaitForQueueChangeOrDelayAsync(
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken);
-        var queueChanged = _itemAvailable.WaitAsync(waitCancellation.Token);
-        var delayElapsed = Task.Delay(delay, waitCancellation.Token);
-        await Task.WhenAny(queueChanged, delayElapsed);
-        waitCancellation.Cancel();
-        try
-        {
-            await Task.WhenAll(queueChanged, delayElapsed);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static long ToStopwatchTicks(TimeSpan duration) =>
@@ -814,7 +804,10 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     {
         try
         {
-            _itemAvailable.Release();
+            lock (_stateLock)
+            {
+                if (!_disposed && _itemAvailable.CurrentCount == 0) _itemAvailable.Release();
+            }
         }
         catch (ObjectDisposedException)
         {

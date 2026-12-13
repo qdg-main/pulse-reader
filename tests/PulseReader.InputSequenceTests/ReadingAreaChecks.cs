@@ -89,6 +89,7 @@ internal static class ReadingAreaChecks
         Require(messages.TimeUntilReady(epoch) == TimeSpan.FromMilliseconds(700)
             && messages.TimeUntilReady(epoch.AddSeconds(1)) == TimeSpan.Zero, "Missing discrete message deadline.");
         await CheckPlaybackOutcomesAsync();
+        await CheckStoppedPreparationAsync();
         Console.WriteLine("PASS: confirmed feeds, silent transitions, capture budgets, discrete deadlines and playback outcomes.");
     }
 
@@ -111,6 +112,24 @@ internal static class ReadingAreaChecks
         session.ProcessSettled(now.AddSeconds(6), ref last);
         Require(spoken.SequenceEqual(["A fresh answer to the next question."]),
             "An unfinished draft crossed into the next response.");
+    }
+
+    private static async Task CheckStoppedPreparationAsync()
+    {
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService { DelayPreparation = true };
+        using var queue = new MonitoringSpeechQueue(speech);
+        var result = new TaskCompletionSource<SpeechStartResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.SpeechResultProduced += (_, item) => result.TrySetResult(item.Result);
+        queue.EnqueueCompletedResponse("Stop this while it is still preparing.");
+        await speech.TakeStartedAsync();
+        queue.StopCurrentSpeech();
+        speech.FinishPreparation();
+        Require((await result.Task.WaitAsync(TimeSpan.FromSeconds(2))).Canceled
+            && speech.State == SpeechPlaybackState.Idle, "A late preparation revived stopped monitored speech.");
+        speech.DelayPreparation = false;
+        queue.EnqueueCompletedResponse("The next answer still plays.");
+        Require(await speech.TakeStartedAsync() == "The next answer still plays.", "Stop broke the next read.");
+        speech.Complete();
     }
 
     private static async Task CheckPlaybackOutcomesAsync()

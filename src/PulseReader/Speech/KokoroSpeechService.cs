@@ -917,6 +917,9 @@ internal sealed class KokoroSpeechService :
             }
         }
 
+        // A failed output can end a session while the bounded contextual
+        // producer is waiting for space. Unblock it before releasing the token.
+        requestCancellation?.Cancel();
         requestCancellation?.Dispose();
         if (completed)
         {

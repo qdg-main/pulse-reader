@@ -5,6 +5,9 @@ namespace PulseReader.Selection;
 
 internal sealed class SelectedTextCaptureService
 {
+    // All selection routes use this service on the UI thread. A cancelled
+    // transaction still owns the clipboard until its restore finally finishes.
+    private readonly SemaphoreSlim _captureGate = new(1, 1);
     private readonly ISelectedTextCapturePlatform _platform;
     private readonly ISelectedTextAutomationFallback _automationFallback;
     private readonly SelectedTextCaptureTiming _timing;
@@ -37,6 +40,15 @@ internal sealed class SelectedTextCaptureService
     public async Task<SelectedTextCaptureResult> CaptureFromWindowAsync(
         IntPtr selectedApplicationWindow,
         CancellationToken cancellationToken)
+    {
+        try { await _captureGate.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { return SelectedTextCaptureResult.Failed("Selection capture was cancelled."); }
+        try { return await CaptureExclusiveAsync(selectedApplicationWindow, cancellationToken); }
+        finally { _captureGate.Release(); }
+    }
+
+    private async Task<SelectedTextCaptureResult> CaptureExclusiveAsync(
+        IntPtr selectedApplicationWindow, CancellationToken cancellationToken)
     {
         if (selectedApplicationWindow == IntPtr.Zero
             || _platform.GetForegroundWindowHandle() != selectedApplicationWindow)
