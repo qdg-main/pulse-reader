@@ -18,6 +18,7 @@ internal static class LmStudioMonitoringChecks
         CheckThreadFrames();
         CheckRegeneration();
         CheckRapidRegeneration();
+        await CheckFollowUpAsync();
         using var fingerprint = new WindowTextFingerprinter();
         var adapter = new LmStudioConversationAdapter();
         var completed = adapter.Assemble("view", Fixture(true), fingerprint);
@@ -262,6 +263,55 @@ internal static class LmStudioMonitoringChecks
             throw new InvalidOperationException("The regenerated answer was lost, reordered or repeated downstream.");
     }
 
+    internal static async Task CheckFollowUpAsync()
+    {
+        foreach (var scenario in new[] { "settled", "quick", "thinking", "redraw", "regenerate", "unmounted" })
+        {
+            using var fp = new WindowTextFingerprinter();
+            var reader = new LmStudioConversationAdapter();
+            using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+            using var queue = new MonitoringSpeechQueue(speech);
+            using var session = new WindowTextMonitoringSession(new IntPtr(1));
+            session.TextAvailable += (_, item) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, item);
+            queue.Pause();
+            var now = DateTimeOffset.UtcNow;
+            var last = DateTimeOffset.MinValue;
+            session.EstablishBaseline(reader.Assemble("chat", [], fp), now);
+            void Feed(params LmStudioTextNode[] nodes)
+            {
+                now = now.AddMilliseconds(200);
+                session.ProcessSnapshot(reader.Assemble("chat", nodes, fp), now, ref last);
+            }
+            const string final = "The next reply is ready.";
+            var first = Fixture(true);
+            var next = Fixture(true, "second", final, "Please check the second result.");
+            Feed(first);
+            if (scenario is "settled" or "regenerate" or "unmounted")
+            {
+                now = now.AddSeconds(2);
+                session.ProcessSettled(now, ref last);
+                if (queue.State.PendingItemCount != Answer.Length)
+                    throw new InvalidOperationException("The first answer did not settle.");
+            }
+            if (scenario == "thinking") Feed([.. first, .. next.Take(2)]);
+            if (scenario == "redraw") first = Fixture(true, answer: "This body was rewritten.");
+            if (scenario == "regenerate") Feed(WithVersion(Fixture(true, answer: final), 2, 2));
+            else if (scenario == "unmounted") Feed(next);
+            else Feed([.. first, .. next]);
+            session.ProcessSettled(now.AddSeconds(2), ref last);
+            string[] expected = scenario is "redraw" or "regenerate" ? [final] : [.. Answer, final];
+            if (queue.State.PendingItemCount != expected.Length)
+                throw new InvalidOperationException($"LM Studio {scenario}: expected {expected.Length} queued, got {queue.State.PendingItemCount}.");
+            queue.Resume();
+            foreach (var line in expected)
+            {
+                if (await speech.TakeStartedAsync() != line)
+                    throw new InvalidOperationException($"LM Studio {scenario}: replies were reordered.");
+                speech.Complete();
+            }
+        }
+    }
+
     internal static void CheckRapidRegeneration()
     {
         using var fp = new WindowTextFingerprinter();
@@ -321,8 +371,9 @@ internal static class LmStudioMonitoringChecks
         Console.WriteLine("PASS: empty LM Studio thread is eligible, stable and silent across five captures.");
     }
 
-    private static void CheckThinkingBufferProgress()
+    internal static void CheckThinkingBufferProgress()
     {
+        CheckThinkingRewrites();
         var buffer = new MonitoringThinkingBuffer();
         var text = "First sentence. Second sentence.";
         buffer.Update(new("turn", text, true, false));
@@ -344,6 +395,48 @@ internal static class LmStudioMonitoringChecks
         if (buffer.PendingCount != 0) throw new InvalidOperationException("A retired thought stream reopened.");
         if (!buffer.Update(new("oversized", new string('x', 100_001), true, false))
             || buffer.PendingCount != 0) throw new InvalidOperationException("Thinking exceeded its bounded buffer.");
+    }
+
+    private static void CheckThinkingRewrites()
+    {
+        const string first = "Checking the totals.";
+        const string second = "Counting the records.";
+        const string third = "Checking the dates.";
+        const string fourth = "Comparing the reports.";
+        var original = string.Join(' ', first, second, third);
+        foreach (var revised in new[]
+        {
+            $"{first} Checking the amounts. {second} {third}",
+            $"Checking the totals and counting the records. {third}",
+            $"{first} Counting the rows. Checking the count. {third}",
+            $"{second} {third}",
+            $"{first} Rechecking the record count. {third}"
+        })
+        {
+            var buffer = new MonitoringThinkingBuffer();
+            buffer.Update(new("turn", original, true, false));
+            buffer.Take();
+            buffer.Take();
+            buffer.Update(new("turn", first, true, false));
+            if (buffer.Take() is not null) throw new InvalidOperationException("A clipped thought replayed.");
+            buffer.Update(new("turn", revised, false, false));
+            buffer.Update(new("turn", revised, true, false));
+            buffer.Update(new("turn", revised + " " + fourth, true, false));
+            if (buffer.Take()?.Text != third || buffer.Take()?.Text != fourth || buffer.Take() is not null)
+                throw new InvalidOperationException("A rewrite displaced the next unread thought: " + revised);
+        }
+
+        var preparing = new MonitoringThinkingBuffer();
+        preparing.Update(new("turn", original, true, false));
+        preparing.Take();
+        var pending = preparing.Take()!.Value;
+        var inserted = $"{first} Earlier detail. {second} {third}";
+        preparing.Update(new("turn", inserted, true, false));
+        preparing.Update(null);
+        preparing.ReturnUnstarted("turn", pending.Index);
+        preparing.Update(new("turn", inserted, true, false));
+        if (preparing.Take()?.Text != second || preparing.Take()?.Text != third)
+            throw new InvalidOperationException("A rewritten panel lost its unstarted sentence on reopening.");
     }
 
     public static void CheckVisibleTable(IntPtr window)
@@ -376,7 +469,8 @@ internal static class LmStudioMonitoringChecks
 
     // Mirrors the raw UIA hierarchy observed in LM Studio, including the
     // collapsed thinking subtree which remains exposed as visible text.
-    private static LmStudioTextNode[] Fixture(bool complete, string suffix = "", string? answer = null)
+    private static LmStudioTextNode[] Fixture(bool complete, string suffix = "", string? answer = null,
+        string prompt = "Read three test sentences, not this prompt.")
     {
         answer ??= string.Join(' ', Answer);
         var sections = new List<LmStudioTextNode> {
@@ -389,7 +483,7 @@ internal static class LmStudioMonitoringChecks
             Group("metrics", Text("120 tokens")), Text("Finished")]);
         return [Group("user-header", Text("You")),
             Group("user" + suffix, Group("toolbar", Button("Copy message"), Button("Delete message")),
-                Group("body", Group("markdown", Paragraph("Read three test sentences, not this prompt.")))),
+                Group("body", Group("markdown", Paragraph(prompt)))),
             Text("test-model-name"),
             Group("assistant" + suffix, Group("toolbar", Button("Copy message"), Button("Continue assistant message")),
                 Group("content" + suffix, sections.ToArray()))];

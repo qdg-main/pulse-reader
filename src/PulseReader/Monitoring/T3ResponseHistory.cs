@@ -37,7 +37,7 @@ internal sealed class T3ResponseHistory
 
     public void ObservePrompt(WindowTextSnapshot snapshot)
     {
-        _hasNewPrompt = snapshot.T3HasNewPrompt && Tracks(snapshot.ResponseCycleKey)
+        _hasNewPrompt = snapshot.HasNewPrompt && Tracks(snapshot.ResponseCycleKey)
             && snapshot.ResponseCycleKey != _baselineResponse;
         if (_hasNewPrompt) _restoringView = false;
         if (!Tracks(snapshot.ResponseCycleKey)

@@ -139,7 +139,7 @@ internal static class CompletedResponseRevisionChecks
         {
             var key = cycle + (final ? ":answer" : ":working");
             return new([new(key, text, ContainerKey: key, GroupKey: key, IsAggregate: true, IsFinalResponse: final)],
-                ResponseCycleKey: cycle, Context: new(activeView), T3HasNewPrompt: final && newPrompt);
+                ResponseCycleKey: cycle, Context: new(activeView), HasNewPrompt: final && newPrompt);
         }
 
         void Feed(WindowTextSnapshot snapshot)

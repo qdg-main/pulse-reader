@@ -465,20 +465,21 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         }
         // Only a confirmed handoff in the same view can close an earlier
         // final. Redraws and view switches never authorize old content.
-        var newCodexTurn = snapshot.ResponseCycleKey.StartsWith("codex-message:", StringComparison.Ordinal)
-            && _changePolicy.StartsNewResponse(snapshot);
-        var handoff = (newCodexTurn && snapshot.CodexPreviousReplyConfirmed) || snapshot.T3StartsContinuation
-            || (_t3ViewKey.Length > 0 && snapshot.T3HasNewPrompt && _changePolicy.StartsNewResponse(snapshot));
+        var codex = snapshot.ResponseCycleKey.StartsWith("codex-message:", StringComparison.Ordinal);
+        var newTurn = _changePolicy.StartsNewResponse(snapshot) && (codex || snapshot.HasNewPrompt);
+        var handoff = snapshot.T3StartsContinuation
+            || (newTurn && (snapshot.PreviousReplyConfirmed || _t3ViewKey.Length > 0));
         if (handoff)
         {
             // Hand off a pending final before the new cycle clears settlement.
             var priorFinal = _changePolicy.ConfirmPendingFinal();
-            _diagnostics?.RecordAcceptedChanges(newCodexTurn ? "codex-handoff" : "t3-handoff", priorFinal);
+            _diagnostics?.RecordAcceptedChanges(codex ? "codex-handoff"
+                : _t3ViewKey.Length > 0 ? "t3-handoff" : "lmstudio-handoff", priorFinal);
             AppendChanges(priorFinal, ref lastChangeAt);
         }
-        // Settled finals own their queued speech even if Codex has already
-        // unmounted them. Unconfirmed drafts remain replaceable.
-        if ((handoff || newCodexTurn) && (_completedResponsePublished || snapshot.T3PreviousReplyConfirmed))
+        // Keep earlier completed replies even after their rows unmount.
+        // A regeneration of the same prompt still replaces queued speech.
+        if ((handoff || newTurn) && (_completedResponsePublished || snapshot.PreviousReplyConfirmed))
             _playbackTurn++;
         _t3ResponseHistory.ObservePrompt(snapshot);
         var rawChanges = _tracker.Update(snapshot);
@@ -512,7 +513,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         if (_t3ViewKey.Length == 0 || !_draftPrefixEligible || _completedResponsePublished
             || !_draftResponseKey.StartsWith("t3-message:", StringComparison.Ordinal)
             || !snapshot.ResponseCycleKey.StartsWith("t3-message:", StringComparison.Ordinal)
-            || snapshot.T3HasNewPrompt || snapshot.T3StartsContinuation
+            || snapshot.HasNewPrompt || snapshot.T3StartsContinuation
             || (_t3DraftPromptHash.Length > 0 && snapshot.T3PromptHash.Length > 0 && _t3DraftPromptHash != snapshot.T3PromptHash)
             || changes.Count != 1 || !changes[0].IsFinalResponse
             || changes[0].Key != snapshot.ResponseCycleKey + ":answer")

@@ -8,13 +8,15 @@ internal sealed class MonitoringThinkingEventArgs(MonitoringThinkingSnapshot? sn
     public long ContextVersion { get; } = contextVersion;
 }
 
-// Owned by the speech queue's lock. Keep a bounded, latest view of the thought
-// text and an index of units already started, rather than treating a reopened
-// panel as a new stream. Hidden units are ineligible for playback.
+// Owned by the speech queue's lock. Retain the bounded snapshot at the last
+// playback position so temporary clipping cannot move the cursor backwards.
 internal sealed class MonitoringThinkingBuffer
 {
     private string _text = "";
     private string[] _units = [];
+    private string[] _atTake = [];
+    private int _taken = -1;
+    private bool _retry;
     private int _next;
     private bool _retired;
     public string TurnKey { get; private set; } = "";
@@ -40,7 +42,7 @@ internal sealed class MonitoringThinkingBuffer
         _retired |= snapshot.Retired;
         var enabled = snapshot.Expanded && !_retired;
         if (Enabled != enabled) { Version++; Enabled = enabled; }
-        if (_retired) { _text = ""; _units = []; return false; }
+        if (_retired) { ResetProgress(); return false; }
         // Collapsed previews can stream much faster than speech. Split the
         // latest snapshot only when it becomes eligible, retaining our cursor.
         if (!enabled) return false;
@@ -55,30 +57,73 @@ internal sealed class MonitoringThinkingBuffer
         {
             var accumulator = new WindowTextAccumulator();
             accumulator.Append(new(snapshot.Text, true, true));
-            _units = accumulator.TakeCompletedUnits(flushIncomplete: false).ToArray();
+            var updated = accumulator.TakeCompletedUnits(flushIncomplete: false).ToArray();
+            _next = ResumeIndex(updated);
+            _units = updated;
             _text = snapshot.Text;
         }
         return false;
     }
 
+    private int ResumeIndex(string[] updated)
+    {
+        if (_taken < 0) return 0;
+        var consumed = _taken + 1;
+        if (updated.AsSpan().StartsWith(_atTake.AsSpan(0, consumed)))
+            return _retry ? _taken : consumed;
+
+        // An insertion or deletion before the current sentence moves it.
+        // A split or merge can instead leave just the next sentence intact.
+        var current = UniquePosition(_atTake[_taken]);
+        if (current >= 0) return _retry ? current : current + 1;
+        if (consumed < _atTake.Length)
+        {
+            var unread = UniquePosition(_atTake[consumed]);
+            if (unread >= 0) return unread;
+        }
+
+        // With no reliable match, leave ambiguous text silent. Preserve the
+        // last known anchor in case a truncated snapshot is restored.
+        return _units.Length > 0 && updated.AsSpan().StartsWith(_units) ? _next : updated.Length;
+
+        int UniquePosition(string sentence)
+        {
+            var index = Array.IndexOf(updated, sentence);
+            return index >= 0 && index == Array.LastIndexOf(updated, sentence)
+                && Array.IndexOf(_atTake, sentence) == Array.LastIndexOf(_atTake, sentence) ? index : -1;
+        }
+    }
+
     public (string Text, int Index)? Take()
     {
         if (PendingCount == 0) return null;
-        var index = _next++;
-        return (_units[index], index);
+        _atTake = _units;
+        _taken = _next++;
+        _retry = false;
+        return (_units[_taken], _taken);
     }
 
     public void ReturnUnstarted(string key, int index)
     {
-        if (key == TurnKey && _next == index + 1) _next = index;
+        if (key != TurnKey || index != _taken || _taken < 0) return;
+        _retry = true;
+        _next = ResumeIndex(_units);
     }
 
     public void Clear()
     {
         Version++;
-        TurnKey = _text = "";
-        _units = [];
-        _next = 0;
+        TurnKey = "";
+        ResetProgress();
         Enabled = _retired = false;
+    }
+
+    private void ResetProgress()
+    {
+        _text = "";
+        _atTake = _units = [];
+        _next = 0;
+        _taken = -1;
+        _retry = false;
     }
 }

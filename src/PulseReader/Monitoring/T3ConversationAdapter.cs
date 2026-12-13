@@ -282,8 +282,8 @@ internal sealed class T3ConversationAdapter
         while (_assistantRowOrder.Count > AssistantHistoryLimit)
             _recentAssistantRows.Remove(_assistantRowOrder.Dequeue());
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey, Context: new(view), T3PromptHash: _promptHash,
-            T3HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation,
-            T3PreviousReplyConfirmed: previousReplyConfirmed);
+            HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation,
+            PreviousReplyConfirmed: previousReplyConfirmed);
 
         string ReadPromptHash()
         {

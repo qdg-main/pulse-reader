@@ -339,7 +339,7 @@ internal static class CachedCodexTranscriptChecks
         session.ProcessSnapshot(Read(prompt, Answer("one", first)), now, ref last);
         if (settled) session.ProcessSettled(now = now.AddSeconds(2), ref last);
         var next = Read(prompt, Answer("one", changed ? "Rewritten." : first), Prompt("second"), Answer("two", second));
-        Require(next.CodexPreviousReplyConfirmed == !changed, "Codex did not check the previous answer body.");
+        Require(next.PreviousReplyConfirmed == !changed, "Codex did not check the previous answer body.");
         session.ProcessSnapshot(next, now.AddMilliseconds(100), ref last);
         session.ProcessSettled(now.AddSeconds(3), ref last);
         if (changed && !settled)

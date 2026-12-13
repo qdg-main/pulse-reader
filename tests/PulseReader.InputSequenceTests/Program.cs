@@ -314,6 +314,8 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
                 case "paragraph": LmStudioMonitoringChecks.CheckDirectParagraphAnswer(); break;
                 case "regeneration": LmStudioMonitoringChecks.CheckRegeneration(); break;
                 case "rapid": LmStudioMonitoringChecks.CheckRapidRegeneration(); break;
+                case "follow-up": await LmStudioMonitoringChecks.CheckFollowUpAsync(); break;
+                case "thinking": LmStudioMonitoringChecks.CheckThinkingBufferProgress(); break;
                 default: throw new ArgumentException("Unknown LM Studio policy check.");
             }
             return;

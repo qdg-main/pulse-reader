@@ -14,6 +14,7 @@ internal class StreamingConversationAssembler(string keyPrefix)
     private (string Group, string PrecedingFinal)? _assistantAnchor;
     private bool _usingAssistantAnchor;
     private (string Cycle, string Hash)? _lastAnswer;
+    internal bool HasNewPrompt { get; private set; }
     internal bool PreviousReplyConfirmed { get; private set; }
     private string _confirmedHandoffKey = "";
     private int _generation;
@@ -47,6 +48,7 @@ internal class StreamingConversationAssembler(string keyPrefix)
         int generationRevision = 0)
     {
         CurrentTurnAccepted = false;
+        HasNewPrompt = false;
         PreviousReplyConfirmed = false;
         var turns = new List<List<CodexTextPart>>();
         var userMessageKey = "";
@@ -139,7 +141,9 @@ internal class StreamingConversationAssembler(string keyPrefix)
         // A second prompt can arrive before the final-answer quiet interval.
         // Only close the prior answer early if its exact body is still mounted
         // immediately above the new prompt, in the same conversation.
-        if (key != _baseResponseCycleKey && _lastAnswer is { } previous
+        // Compare prompt identities before adding any regeneration suffix.
+        HasNewPrompt = _baseResponseCycleKey.Length > 0 && key != _baseResponseCycleKey;
+        if (HasNewPrompt && _lastAnswer is { } previous
             && previous.Cycle == ResponseCycleKey && observedKeys.Count == turns.Count
             && turns.Count >= 2 && observedKeys[^2] == _baseResponseCycleKey)
         {

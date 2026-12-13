@@ -178,7 +178,8 @@ internal sealed class LmStudioConversationAdapter
             ? new MonitoringThinkingSnapshot(_conversation.ResponseCycleKey, string.Join('\n', thoughts),
                 thinkingExpanded, completed || hasAnswer || _conversation.CurrentTurnSealed) : null;
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey,
-            Context: new(_conversation.ViewKey), Thinking: thinkingState);
+            Context: new(_conversation.ViewKey), Thinking: thinkingState,
+            HasNewPrompt: _conversation.HasNewPrompt, PreviousReplyConfirmed: _conversation.PreviousReplyConfirmed);
     }
 
     private static (int Selected, int Total) ReadResponseVersion(LmStudioTextNode body)

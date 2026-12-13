@@ -35,11 +35,10 @@ internal sealed record WindowTextSnapshot(
     MonitoringThinkingSnapshot? Thinking = null,
     bool IsDiscreteFeed = false,
     string T3PromptHash = "",
-    bool T3HasNewPrompt = false,
+    bool HasNewPrompt = false,
     bool T3StartsContinuation = false,
     bool T3CapturePaused = false,
-    bool T3PreviousReplyConfirmed = false,
-    bool CodexPreviousReplyConfirmed = false)
+    bool PreviousReplyConfirmed = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
 
