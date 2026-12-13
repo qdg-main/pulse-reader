@@ -41,6 +41,9 @@ internal sealed class MonitoringThinkingBuffer
         var enabled = snapshot.Expanded && !_retired;
         if (Enabled != enabled) { Version++; Enabled = enabled; }
         if (_retired) { _text = ""; _units = []; return false; }
+        // Collapsed previews can stream much faster than speech. Split the
+        // latest snapshot only when it becomes eligible, retaining our cursor.
+        if (!enabled) return false;
         if (snapshot.Text.Length > MonitoringSpeechQueue.MaximumMonitoredQueueCharacters)
         {
             Clear();

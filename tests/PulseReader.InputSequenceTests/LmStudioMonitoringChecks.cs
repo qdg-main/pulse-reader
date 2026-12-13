@@ -14,6 +14,7 @@ internal static class LmStudioMonitoringChecks
         CheckTableCells();
         CheckThinkingBufferProgress();
         CheckDirectParagraphAnswer();
+        CheckWrappedResponse();
         CheckThreadFrames();
         CheckRegeneration();
         CheckRapidRegeneration();
@@ -138,6 +139,52 @@ internal static class LmStudioMonitoringChecks
         var result = new LmStudioConversationAdapter().Assemble("view", Fixture(true).Select(Direct).ToArray(), fp);
         if (result.Blocks.Count != 1 || result.Blocks[0].Text != string.Join(' ', Answer))
             throw new InvalidOperationException("A direct markdown paragraph was omitted from the answer body.");
+    }
+
+    private static void CheckWrappedResponse()
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var reader = new LmStudioConversationAdapter();
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(reader.Assemble("chat", [], fp), now);
+        WindowTextSnapshot Feed(params LmStudioTextNode[] sections)
+        {
+            var nodes = Fixture(false);
+            var content = Group("content", Group("wrapper", sections));
+            nodes[^1] = nodes[^1] with { Children = [nodes[^1].Children[0], content] };
+            var snapshot = reader.Assemble("chat", nodes, fp);
+            now = now.AddMilliseconds(250);
+            session.ProcessSnapshot(snapshot, now, ref last);
+            return snapshot;
+        }
+
+        LmStudioTextNode Panel(bool expanded) => Group("panel",
+            Button(expanded ? "Collapse content" : "Expand content"),
+            Paragraph("Thinking..."), Group("thought", Paragraph("Checking a draft.")));
+        if (Feed(Text("Processing prompt...")).Blocks.Count != 0
+            || Feed(Panel(false)).Thinking is not { Expanded: false, Retired: false }
+            || Feed(Group("panel", Paragraph("Thinking..."), Group("thought", Paragraph("Unconfirmed draft."))))
+                .Thinking is not { Expanded: false, Retired: false, Text: "Unconfirmed draft." }
+            || Feed(Panel(true)).Thinking is not { Expanded: true, Retired: false, Text: "Checking a draft." }
+            || spoken.Count != 0)
+            throw new InvalidOperationException("Processing status or reasoning leaked into the response.");
+
+        var lines = Enumerable.Range(1, 36).Select(i => $"This is the sentence for test case {i}.").ToArray();
+        LmStudioTextNode Body(int length) => Group("answer", lines.Take(length).Select((line, i) =>
+            i < length - 8 ? Hide(Paragraph(line)) : Paragraph(line)).ToArray());
+        for (var length = 1; length <= lines.Length; length++)
+            if (Feed(Panel(true), Body(length)).Thinking is not { Retired: true })
+                throw new InvalidOperationException("Reasoning continued after the answer began.");
+        var complete = Feed(Panel(false), Body(lines.Length), Button("Hover to view message generation info"),
+            Text("Finished"), Group("metrics", Text("Statistics must stay silent.")));
+        session.ProcessSettled(now.AddSeconds(3), ref last);
+        if (complete.Blocks is not [{ IsFinalResponse: true } block] || block.Text != string.Join('\n', lines)
+            || !spoken.SequenceEqual(lines))
+            throw new InvalidOperationException($"Expected the full wrapped answer once in order, received {spoken.Count} units.");
     }
 
     private static void CheckThreadFrames()
@@ -280,6 +327,9 @@ internal static class LmStudioMonitoringChecks
         var text = "First sentence. Second sentence.";
         buffer.Update(new("turn", text, true, false));
         if (buffer.Take()?.Text != "First sentence.") throw new InvalidOperationException("Missing first thinking unit.");
+        buffer.Update(new("turn", text + " More preview text.", false, false));
+        if (buffer.PendingCount != 0 || buffer.Take() is not null)
+            throw new InvalidOperationException("Collapsed preview advanced thinking playback.");
         buffer.Update(null);
         buffer.Update(new("turn", text + " Third sentence.", true, false));
         if (buffer.Take()?.Text != "Second sentence.") throw new InvalidOperationException("A temporary missing panel reset thinking progress.");
@@ -350,6 +400,16 @@ internal static class LmStudioMonitoringChecks
     private static LmStudioTextNode Button(string text) => new(Guid.NewGuid().ToString(), 50000, text, [],
         Expanded: text == "Collapse content" ? true : text == "Expand content" ? false : null);
     private static LmStudioTextNode Hide(LmStudioTextNode node) => node with { Hidden = true, Children = node.Children.Select(Hide).ToArray() };
+
+    internal static string Inspect(IntPtr window)
+    {
+        using var fingerprint = new WindowTextFingerprinter();
+        var automation = new UIA.CUIAutomation8();
+        var snapshot = new LmStudioConversationAdapter().TryRead(automation, automation.ElementFromHandle(window), fingerprint);
+        if (snapshot?.Context?.ViewKey is not { Length: > 0 } key || snapshot.Thinking is { Retired: false })
+            throw new InvalidOperationException("Select an idle LM Studio test chat.");
+        return key;
+    }
 
     public static void CheckVisibleFixture(IntPtr window)
     {

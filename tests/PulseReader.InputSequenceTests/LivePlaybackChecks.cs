@@ -5,9 +5,10 @@ using PulseReader.Speech;
 
 internal static class LivePlaybackChecks
 {
-    // One controlled sentence per line. Only exact matches may reach Kokoro.
+    // One controlled answer sentence per line. The expanded LM Studio check
+    // also routes live thinking to muted Kokoro without printing its text.
     internal static async Task CheckPlaybackAsync(IntPtr window, string corpusFile, bool requireReturn,
-        Func<IntPtr, string> inspect, bool dot = false, bool progress = false)
+        Func<IntPtr, string> inspect, bool dot = false, bool progress = false, bool? expandedThinking = null)
     {
         var expected = File.ReadAllLines(corpusFile).Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
         if (expected.Length == 0) throw new ArgumentException("Provide a nonempty test corpus.");
@@ -29,8 +30,23 @@ internal static class LivePlaybackChecks
         var watch = Stopwatch.StartNew();
         int published = 0, started = 0, completed = 0, resumed = 0;
         int finalPublished = 0, finalStartedAt = 0;
+        int thinkingStarted = 0, thinkingEligible = 0, retired = 0;
         var failure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Fail(string reason) => failure.TrySetResult(reason);
+
+        if (expandedThinking.HasValue)
+            session.ThinkingChanged += (_, e) =>
+            {
+                var eligible = e.Snapshot is { Expanded: true, Retired: false };
+                if (eligible && expandedThinking == false) Fail("Unexpected expanded panel.");
+                if (Interlocked.Exchange(ref thinkingEligible, eligible ? 1 : 0) == 1
+                    && e.Snapshot is { Retired: true })
+                {
+                    Interlocked.Exchange(ref retired, 1);
+                    Console.WriteLine($"Panel retired at {watch.ElapsedMilliseconds} ms, pending={queue.State.PendingItemCount}.");
+                }
+                queue.UpdateThinking(e.Snapshot);
+            };
 
         session.TextAvailable += (_, item) =>
         {
@@ -79,7 +95,17 @@ internal static class LivePlaybackChecks
         queue.QueueCapacityReached += (_, _) => Fail("Queue overflow.");
         queue.SpeechResultProduced += (_, item) =>
         {
+            if (item.Kind == MonitoringSpeechItemKind.Thinking)
+            {
+                if (expandedThinking != true || Volatile.Read(ref thinkingEligible) == 0
+                    || Volatile.Read(ref published) != 0 || !item.Result.Started)
+                    Fail("Ineligible thinking playback.");
+                Console.WriteLine($"Thinking start {Interlocked.Increment(ref thinkingStarted)} at {watch.ElapsedMilliseconds} ms.");
+                return;
+            }
             var index = Interlocked.Increment(ref started) - 1;
+            if (expandedThinking.HasValue && index == 0)
+                Console.WriteLine($"Answer playback started at {watch.ElapsedMilliseconds} ms.");
             if (progress)
             {
                 Console.WriteLine($"Speech start {Array.IndexOf(expected, item.Text)} at {watch.ElapsedMilliseconds} ms.");
@@ -105,10 +131,10 @@ internal static class LivePlaybackChecks
         var startup = await session.StartAsync(CancellationToken.None);
         if (!startup.Started || session.IsContextSuspended) throw new InvalidOperationException("Monitoring did not attach.");
         Console.WriteLine($"READY: silent Kokoro, {expected.Length} expected sentences.");
-        var deadline = watch.Elapsed + TimeSpan.FromSeconds(100);
+        var deadline = watch.Elapsed + TimeSpan.FromSeconds(Math.Max(100, expected.Length * 6));
         while (watch.Elapsed < deadline && !failure.Task.IsCompleted
             && (progress ? Volatile.Read(ref finalStartedAt) == 0 || Volatile.Read(ref completed) < Volatile.Read(ref finalStartedAt)
-                : Volatile.Read(ref completed) < expected.Length))
+                : Volatile.Read(ref completed) < expected.Length + Volatile.Read(ref thinkingStarted)))
             await Task.Delay(100);
         if (!failure.Task.IsCompleted) await Task.WhenAny(failure.Task, Task.Delay(4500));
         diagnostics?.RecordDetached();
@@ -116,9 +142,10 @@ internal static class LivePlaybackChecks
         if (requireReturn && (resumed != 2 || session.IsContextSuspended || inspect(window) != originalView))
             throw new InvalidOperationException("The two transitions did not return to the original test thread.");
         if (published != expected.Length || (progress ? finalStartedAt == 0 || started != finalStartedAt : started != published)
-            || completed != started || (!dot && !session.HasCompletedResponse)
+            || completed != started + thinkingStarted || (!dot && !session.HasCompletedResponse)
+            || (expandedThinking == true && (thinkingStarted == 0 || retired == 0))
             || queue.State.PendingItemCount != 0 || queue.State.IsSpeaking)
             throw new InvalidOperationException($"Incomplete playback: published={published}, started={started}, completed={completed}, final={session.HasCompletedResponse}.");
-        Console.WriteLine($"PASS: {published} expected sentences published, {completed} played once in order, {published - completed} superseded.");
+        Console.WriteLine($"PASS: {published} expected sentences published, {started} played once in order, {published - started} superseded, {thinkingStarted} thinking units.");
     }
 }

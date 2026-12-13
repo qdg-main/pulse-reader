@@ -142,16 +142,16 @@ internal sealed class LmStudioConversationAdapter
                 parts.Add(new(CodexTextPartKind.AssistantBoundary, "", order++));
                 foreach (var container in content)
                 {
-                    foreach (var section in container.Children)
+                    foreach (var section in MessageSections(container))
                     {
-                        if (section.Type == 50000 && section.Text == "Hover to view message generation info")
+                        if (IsGenerationInfo(section))
                         { completed = true; break; } // everything after this is performance metadata
                         if (section.Type is not (50026 or 50036 or 50008 or 50007)
                             && !(section.Type == 50020 && section.Text.Length == 0 && section.Children.Count > 0))
                             continue; // no model/status/statistic labels
                         var thinking = IsThinkingSection(section);
                         if (thinking) thinkingExpanded = Descendants(section).Any(n =>
-                            n.Type == 50000 && n.Text is "Expand content" or "Collapse content" && n.Expanded == true);
+                            n.Type == 50000 && n.Text == "Collapse content" && n.Expanded == true);
                         // A paragraph is an anonymous Text wrapper containing
                         // text leaves. Only these content roots are eligible.
                         foreach (var paragraph in Paragraphs(section, thinking))
@@ -199,8 +199,29 @@ internal sealed class LmStudioConversationAdapter
         return (selected, total);
     }
 
-    private static bool IsThinkingSection(LmStudioTextNode node) => Descendants(node).Any(n =>
-        n.Type == 50000 && n.Text is "Expand content" or "Collapse content")
+    private static bool IsGenerationInfo(LmStudioTextNode node) =>
+        node.Type == 50000 && node.Text == "Hover to view message generation info";
+
+    private static IReadOnlyList<LmStudioTextNode> MessageSections(LmStudioTextNode content)
+    {
+        // 0.4.31 adds a group around the whole response. The panel, answer
+        // and metrics are siblings inside it. Never descend through a panel
+        // itself: its collapsed preview is still present in the raw tree.
+        if (content.Children is [{ Type: 50026 } wrapper]
+            && !IsThinkingPanel(wrapper)
+            && (wrapper.Children.Any(IsGenerationInfo)
+                || wrapper.Children.Any(IsThinkingPanel)
+                || wrapper.Children is [{ Type: 50020, Text.Length: > 0 }]))
+            return wrapper.Children;
+        return content.Children;
+    }
+
+    private static bool IsThinkingToggle(LmStudioTextNode node) =>
+        node.Type == 50000 && node.Text is "Expand content" or "Collapse content";
+
+    private static bool IsThinkingSection(LmStudioTextNode node) => Descendants(node).Any(IsThinkingPanel);
+
+    private static bool IsThinkingPanel(LmStudioTextNode node) => node.Children.Any(IsThinkingToggle)
         || (node.Children.Any(n => n.Type == 50026)
             && node.Children.Any(n => n.Type == 50020 && Paragraphs(n).Any(text =>
                 Regex.IsMatch(text, @"^(?:Thinking(?:\.{3}|…)?|Thought for \d+(?:\.\d+)? (?:seconds?|minutes?))$",

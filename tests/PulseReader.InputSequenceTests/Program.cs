@@ -263,6 +263,13 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             DiscordMonitoringChecks.Inspect(new IntPtr(long.Parse(args[1])));
             return;
         }
+        if (args is ["--lmstudio-playback-check" or "--lmstudio-expanded-check", var lmTarget, var lmCorpus])
+        {
+            await LivePlaybackChecks.CheckPlaybackAsync(new IntPtr(long.Parse(lmTarget)), lmCorpus,
+                requireReturn: false, inspect: LmStudioMonitoringChecks.Inspect,
+                expandedThinking: args[0] == "--lmstudio-expanded-check");
+            return;
+        }
         if (args.Length == 3 && args[0] == "--lmstudio-thinking-probe")
         {
             await MonitoringLiveCaptureChecks.RunThinkingPanelAsync(new IntPtr(long.Parse(args[1])), args[2]);

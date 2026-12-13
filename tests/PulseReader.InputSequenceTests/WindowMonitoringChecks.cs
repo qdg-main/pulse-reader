@@ -115,6 +115,20 @@ internal static class WindowMonitoringChecks
         if (await delayed.TakeStartedAsync() != "First thought is ready.")
             throw new InvalidOperationException("Reopening skipped a thought which never began speaking.");
         delayed.Complete();
+
+        // A short LM Studio turn can finish while the speech engine is
+        // preparing its first thought. Only the answer should become audible.
+        using var fast = new ControlledSpeechService { DelayPreparation = true };
+        using var fastQueue = new MonitoringSpeechQueue(fast);
+        fastQueue.UpdateThinking(new("fast", text, true, false));
+        await fast.TakeStartedAsync();
+        fastQueue.UpdateThinking(new("fast", text, true, true));
+        fastQueue.EnqueueCompletedResponse("Only the answer.");
+        fast.DelayPreparation = false;
+        fast.FinishPreparation();
+        if (await fast.TakeStartedAsync() != "Only the answer." || fastQueue.State.PendingItemCount != 0)
+            throw new InvalidOperationException("An unstarted thought displaced the short answer.");
+        fast.Complete();
     }
 
     private static void CheckConversationContextTransitions()
