@@ -26,47 +26,48 @@ internal sealed class DiscordConversationAdapter
         if (nodes.Any(n => !n.Hidden && n.Role is "dialog" or "alertdialog")) return Unavailable();
         var lists = nodes.Where(n => !n.Hidden && n.Type == 50008 && HasClass(n, "scrollerInner")).ToArray();
         if (lists.Length != 1) return Unavailable();
-        var rows = lists[0].Children.Where(n => n.Type == 50007 && TryMessageId(n.Id, out _, out _)).ToArray();
-        var channels = rows.Select(n => n.Id.Split('-')[2]).Distinct(StringComparer.Ordinal).ToArray();
+        var rows = new Dictionary<string, MessageRow?>(StringComparer.Ordinal);
+        string? channel = null;
+        foreach (var row in lists[0].Children)
+        {
+            if (row.Type != 50007 || !TryMessageId(row.Id, out var owner, out var id)) continue;
+            channel ??= owner;
+            if (channel != owner) return Unavailable();
+            // A redraw can briefly expose two versions of the same post.
+            // Keep the ID but neither version's body or author.
+            if (!rows.TryAdd(row.Id, ParseRow(row, id))) rows[row.Id] = null;
+        }
         // Empty lists have no message IDs yet. The document's actual route
         // supplies identity before the first arrival; sidebar labels do not.
-        if (channels.Length == 0)
-            channels = nodes.Where(n => !n.Hidden && n.Type == 50030 && n.Id == "RootWebArea")
+        if (channel is null)
+        {
+            var channels = nodes.Where(n => !n.Hidden && n.Type == 50030 && n.Id == "RootWebArea")
                 .Select(n => ChannelFromRoute(n.DocumentUrl)).Where(c => c.Length > 0)
                 .Distinct(StringComparer.Ordinal).ToArray();
-        // Do not guess a conversation from window titles or sidebar selection.
-        if (channels.Length != 1) return Unavailable();
-        authors ??= new();
-        authors.SetChannel(channels[0]);
-        foreach (var row in rows)
-        {
-            TryMessageId(row.Id, out _, out var id);
-            var article = row.Children.SingleOrDefault(n => n.Role == "article");
-            if (article is null) continue;
-            var cleanName = ReadExplicitAuthor(article, id);
-            if (cleanName.Length > 0) authors.Remember(AuthorLabel(article.Text), cleanName);
+            if (channels.Length != 1) return Unavailable();
+            channel = channels[0];
         }
-        var blocks = new List<WindowTextBlock>();
+        authors ??= new();
+        authors.SetChannel(channel);
+        foreach (var row in rows.Values)
+            if (row is { Author.Length: > 0 }) authors.Remember(row.Label, row.Author);
+        var blocks = new List<WindowTextBlock>(rows.Count);
         var previousAuthor = "";
-        foreach (var row in rows)
+        foreach (var (key, row) in rows)
         {
-            TryMessageId(row.Id, out _, out var messageId);
-            var article = row.Children.SingleOrDefault(n => n.Role == "article");
             var text = "";
             var authorPrefixLength = 0;
             WindowTextFingerprint? bodyFingerprint = null;
-            if (article is not null)
+            if (row is not null)
             {
-                var author = ReadExplicitAuthor(article, messageId);
+                var author = row.Author;
                 // Discord omits the username only for continuations of the
                 // preceding message group. Reply labels can differ from the
                 // group's header label, so prefer that structural relationship.
-                if (author.Length == 0 && !HasClass(article, "groupStart")) author = previousAuthor;
-                if (author.Length == 0) author = authors.Resolve(AuthorLabel(article.Text));
+                if (author.Length == 0 && row.Continuation) author = previousAuthor;
+                if (author.Length == 0) author = authors.Resolve(row.Label);
                 previousAuthor = author;
-                // Match the current message's exact content ID, never a quoted reply.
-                var body = article.Children.SingleOrDefault(n => n.Id == "message-content-" + messageId);
-                var content = body is null ? "" : ReadBody(body).Trim();
+                var content = row.Body is null ? "" : ReadBody(row.Body).Trim();
                 if (content.Length > 0) bodyFingerprint = fingerprinter?.Create(content);
                 if (author.Length > 0 && content.Length > 0)
                 {
@@ -78,7 +79,7 @@ internal sealed class DiscordConversationAdapter
             else previousAuthor = "";
             // Empty bodies still carry identity: attachments and own posts must
             // not become new speech when edited or when metadata changes later.
-            blocks.Add(new(row.Id, text, Order: blocks.Count, DiscreteBodyFingerprint: bodyFingerprint,
+            blocks.Add(new(key, text, Order: blocks.Count, DiscreteBodyFingerprint: bodyFingerprint,
                 DiscreteAuthorPrefixLength: authorPrefixLength));
         }
         // Only the observed message composer, never search, nickname editing,
@@ -90,7 +91,7 @@ internal sealed class DiscordConversationAdapter
             var draft = fingerprinter.Create(string.Concat(composers[0].Children.Select(ReadBody)));
             drafts = draft.WordCount > 0 ? [draft] : [];
         }
-        return new(blocks, EditableFingerprints: drafts, Context: new("discord:" + channels[0]), IsDiscreteFeed: true);
+        return new(blocks, EditableFingerprints: drafts, Context: new("discord:" + channel), IsDiscreteFeed: true);
     }
 
     internal static bool TryMessageId(string key, out string channel, out ulong id)
@@ -114,11 +115,41 @@ internal sealed class DiscordConversationAdapter
             && ulong.TryParse(parts[2], out _) ? parts[2] : "";
     }
 
-    private static string ReadExplicitAuthor(DiscordTextNode article, ulong id)
+    private sealed record MessageRow(string Author, string Label, bool Continuation, DiscordTextNode? Body);
+
+    private static MessageRow? ParseRow(DiscordTextNode row, ulong id)
     {
-        var username = Descendants(article).FirstOrDefault(n => n.Id == "message-username-" + id);
-        return username is null ? "" : Descendants(username)
-            .FirstOrDefault(n => n.Type == 50000 && HasClass(n, "username"))?.Text.Trim() ?? "";
+        if (!TryUnique(row.Children, static n => n.Role == "article", out var article) || article is null)
+            return null;
+        // Only the current post's direct body qualifies. Quoted originals have
+        // their own content IDs inside a separate reply preview.
+        var contentId = "message-content-" + id;
+        var usernameId = "message-username-" + id;
+        if (!TryUnique(article.Children, n => n.Id == contentId, out var body)
+            || !TryUnique(Descendants(article), n => n.Id == usernameId, out var header)) return null;
+        var author = "";
+        if (header is not null)
+        {
+            if (!TryUnique(Descendants(header), static n => n.Type == 50000 && HasClass(n, "username"),
+                out var name)) return null;
+            author = name?.Text.Trim() ?? "";
+        }
+        return new(author, AuthorLabel(article.Text), header is null && !HasClass(article, "groupStart"), body);
+    }
+
+    // A missing header or body is normal for grouped posts and attachments.
+    // Multiple candidates mean the row is ambiguous until the next capture.
+    private static bool TryUnique(IEnumerable<DiscordTextNode> nodes, Func<DiscordTextNode, bool> matches,
+        out DiscordTextNode? result)
+    {
+        result = null;
+        foreach (var node in nodes)
+        {
+            if (!matches(node)) continue;
+            if (result is not null) return false;
+            result = node;
+        }
+        return true;
     }
 
     private static string AuthorLabel(string label)
@@ -134,6 +165,16 @@ internal sealed class DiscordConversationAdapter
     {
         if (node.Type == 50004 || node.Role == "time" || HasClass(node, "hiddenVisually")
             || HasClass(node, "edited") || HasClass(node, "spoilerHidden")) return "";
+        // Channel links combine the icon's accessible name (e.g. "Text"),
+        // an invisible separator and the visible channel label. Keep the
+        // label alone, including any formatting within the name.
+        if (node.Type == 50005 && HasClass(node, "channelMention"))
+        {
+            if (node.Children.Count == 0) return node.Text.StartsWith('#') ? node.Text : "";
+            return string.Concat(node.Children.Where(c => !(c.Type == 50020 && c.Text.Length == 1
+                && char.GetUnicodeCategory(c.Text[0]) == System.Globalization.UnicodeCategory.Format))
+                .Select(ReadBody));
+        }
         // Inline mentions can expose only a button/link's accessible name,
         // with no Text children. Read that name once, not both it and its children.
         if (HasClass(node, "mention") && node.Text.Length > 0) return node.Text;

@@ -253,6 +253,11 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             DiscordMonitoringChecks.Run();
             return;
         }
+        if (args is ["--discord-playback-check", var discordTarget])
+        {
+            await DiscordMonitoringChecks.CheckPlaybackAsync(new IntPtr(long.Parse(discordTarget)));
+            return;
+        }
         if (args.Length == 2 && args[0] == "--discord-live-check")
         {
             await DiscordMonitoringChecks.LiveAsync(new IntPtr(long.Parse(args[1])));
