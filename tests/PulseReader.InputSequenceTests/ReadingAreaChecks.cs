@@ -58,6 +58,7 @@ internal static class ReadingAreaChecks
         collapsed.Observe(Log(wrapper), "log");
         Require(collapsed.Observe(Log(wrapper with { Children = [first, second] }), "log").Context?.ViewKey == "",
             "Expanding hidden text in an old row was treated as streamed prose.");
+        CheckReturningHistory();
         CheckTurnBoundary();
 
         var oversized = new WindowTextAccumulator();
@@ -91,6 +92,61 @@ internal static class ReadingAreaChecks
         await CheckPlaybackOutcomesAsync();
         await CheckStoppedPreparationAsync();
         Console.WriteLine("PASS: confirmed feeds, silent transitions, capture budgets, discrete deadlines and playback outcomes.");
+    }
+
+    private static void CheckReturningHistory()
+    {
+        static CachedCodexTranscriptNode Line(string key) => new(key, 50020, key + " message.", "", "description", []);
+        static CachedCodexTranscriptNode Log(params CachedCodexTranscriptNode[] rows) =>
+            new("chat", 50026, "", "", "log", rows);
+        var first = Line("First");
+        var old = Line("Historical");
+        var other = Line("Another");
+        var fresh = Line("Fresh");
+        var reader = new GenericFeedAdapter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(reader.Observe(Log(first, old with { Hidden = true },
+            other with { Hidden = true }), "log"), now);
+        void Feed(params CachedCodexTranscriptNode[] rows)
+        {
+            now = now.AddSeconds(2);
+            session.ProcessSnapshot(reader.Observe(Log(rows), "log"), now, ref last);
+            session.ProcessSettled(now.AddSeconds(1), ref last);
+        }
+        Feed(first);
+        Feed(first);
+        Feed(first, old);
+        Feed(first); // The reveal vanished before the stable baseline.
+        Feed(first);
+        Feed(first, old);
+        Feed(first, old);
+        Feed(first, old);
+        Feed(first, old, other);
+        Feed(first, old, other);
+        Feed(first, old, other);
+        Require(spoken.Count == 0, "Reappearing history was read after an intermediate empty frame.");
+        Feed(first, old, other, fresh);
+        Require(spoken.SequenceEqual([fresh.Text]), "A genuine arrival was lost after history returned.");
+        Feed(first, old, other);
+        Feed(first, old, other);
+        Feed(first, old, other);
+        Feed(first, old, other, fresh);
+        Require(spoken.Count == 1, "Remounting a once-visible message replayed it.");
+
+        var nested = new GenericFeedAdapter();
+        var group = Log(first, old with { Hidden = true }) with { Key = "row", Role = "group" };
+        nested.Observe(Log(group), "log");
+        nested.Observe(Log(group with { Children = [first] }), "log");
+        Require(nested.Observe(Log(group with { Children = [first, old] }), "log").Context?.ViewKey == "",
+            "Hidden nested history was forgotten during virtualization.");
+        var changed = Log(first) with { Key = "another-chat" };
+        nested.Observe(changed, "log");
+        Require(nested.Observe(changed with { Children = [first, old] }, "log").Blocks.Count == 2,
+            "History from another conversation suppressed a new post.");
     }
 
     private static void CheckTurnBoundary()

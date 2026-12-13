@@ -8,8 +8,10 @@ internal sealed class GenericFeedAdapter
 {
     internal const int MaximumBlocks = 512;
     internal const int MaximumCharacters = 100_000;
+    private const int MaximumHistoryKeys = 20_000;
     private WindowTextSnapshot? _previous;
-    private HashSet<string> _clipped = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _hidden = new(StringComparer.Ordinal);
+    private string _historyView = "";
     internal bool HasFeed => _previous is not null;
 
     internal WindowTextSnapshot Read(UIA.IUIAutomation automation, UIA.IUIAutomationElement source,
@@ -94,8 +96,11 @@ internal sealed class GenericFeedAdapter
 
     private WindowTextSnapshot Suspend()
     {
+        // The provider may temporarily unmount a whole row or even the list.
+        // Keep identities only, so returning to the same view stays quiet.
+        if (_previous is not null)
+            foreach (var block in _previous.Blocks) _hidden.Add(block.Key);
         _previous = null;
-        _clipped.Clear();
         return WindowTextSnapshot.Unavailable;
     }
 
@@ -106,29 +111,34 @@ internal sealed class GenericFeedAdapter
             return Suspend();
 
         var view = "generic:" + kind + ":" + root.Key;
+        if (_historyView != view)
+        {
+            _historyView = view;
+            _hidden.Clear();
+        }
+        // Do not evict an arbitrary old key and later announce it as new.
+        if (_hidden.Count > MaximumHistoryKeys) return Suspend();
         var blocks = new List<WindowTextBlock>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        // Hidden rows and collapsed content are already part of history. Keep
-        // only their identities, so unveiling them cannot append "new" text.
-        var clipped = new HashSet<string>(StringComparer.Ordinal);
-        var sameView = _previous?.Context?.ViewKey == view;
-        bool HasReveal(CachedCodexTranscriptNode node)
+        var revealed = false;
+        void TrackVisibility(CachedCodexTranscriptNode node)
         {
             if (node.Hidden)
             {
-                clipped.Add(node.Key);
-                return false;
+                _hidden.Add(node.Key);
+                return;
             }
-            if (sameView && _clipped.Contains(node.Key)) return true;
-            if (UnsafeNode(node) || node.Type == 50030) return false;
-            foreach (var child in node.Children)
-                if (HasReveal(child)) return true;
-            return false;
+            // Only a silent baseline can consume the remembered key. During
+            // a redraw the row may disappear again before that baseline.
+            if (_previous is null) _hidden.Remove(node.Key);
+            else revealed |= _hidden.Contains(node.Key);
+            if (UnsafeNode(node) || node.Type == 50030) return;
+            foreach (var child in node.Children) TrackVisibility(child);
         }
         var characters = 0;
         foreach (var row in root.Children)
         {
-            if (HasReveal(row)) return Suspend();
+            TrackVisibility(row);
             if (row.Hidden || kind == "feed" && row.Role != "article"
                 || kind == "messages" && row.Type != 50007) continue;
             var text = Body(row);
@@ -144,9 +154,9 @@ internal sealed class GenericFeedAdapter
 
         var snapshot = new WindowTextSnapshot(blocks, Context: new(view));
         var previous = _previous;
-        _previous = snapshot;
-        _clipped = clipped;
-        if (previous?.Context?.ViewKey != view) return snapshot;
+        if (_hidden.Count > MaximumHistoryKeys) return Suspend();
+        if (previous?.Context?.ViewKey != view) return _previous = snapshot;
+        if (revealed) return Suspend();
 
         // Generic providers have no authoritative message IDs or live-edge marker.
         // Require continuity. History loads, clipping, rewrites and remounts need
@@ -160,7 +170,7 @@ internal sealed class GenericFeedAdapter
             if (i != before.Count - 1 || !blocks[i].Text.StartsWith(before[i].Text, StringComparison.Ordinal))
                 return Suspend();
         }
-        return snapshot;
+        return _previous = snapshot;
     }
 
     private static string Body(CachedCodexTranscriptNode node)
