@@ -28,7 +28,7 @@ Pulse Reader permits one running instance per Windows session. A second launch d
 
 ## Selection capture
 
-Pulse Reader first asks a standard Windows editor control to copy its selection directly. Custom controls fall back to a normal `Ctrl+C` operation. The capture service snapshots regular clipboard formats before copying and tracks the Windows clipboard sequence number throughout the transaction. It refuses to clear a snapshot that has already gone stale and does not restore over clipboard content copied by the user or another application while capture is in progress. A partial snapshot remains usable, but Pulse Reader reports that application-specific formats may not have survived. The keyboard fallback runs only when the direct copy leaves the clipboard unchanged.
+Pulse Reader first asks a standard Windows editor control to copy its selection directly. Custom controls fall back to a normal `Ctrl+C` operation. The capture service snapshots regular clipboard formats before copying and tracks the Windows clipboard sequence number throughout the transaction. It refuses to clear a snapshot that has already gone stale and does not restore over clipboard content copied by the user or another application while capture is in progress. A partial snapshot remains usable, but Pulse Reader reports that application-specific formats may not have survived. The keyboard fallback also requires the original window to remain in the foreground. Shutdown waits for the initial monitoring selection and regular clipboard transactions to finish restoring their snapshots.
 
 If those copy paths return no text, or the clipboard is busy without being superseded, Pulse Reader tries the selected control's Windows UI Automation `TextPattern`. Automation calls run away from the tray UI thread and have a 500 ms caller timeout. Only one provider read may remain active, so a hung third-party provider cannot accumulate background work. The original source window must remain active before and after the read. A clipboard sequence superseded by the user or another window disables this fallback for that capture.
 
@@ -46,9 +46,11 @@ Discord uses a separate, discrete-message path. The adapter accepts one visible 
 
 Discord posts settle for 700 ms and are tracked by message ID rather than text similarity. Edits and redraws do not replay posts; distinct identical posts remain distinct. After echo suppression, bodies use the same reading-unit analyzer as selected text, with the author prefixed only to the first unit. Manual selections can interrupt at a unit boundary and then return to the remaining post. The baseline uses Discord's documented snowflake timestamp to reject older history loaded by scrolling. Channel changes discard pending old-context speech and silently baseline the destination. Attachment-only posts are silent. User listening tests passed for channels, threads, DMs, and voice-channel text panels, including own-message suppression. Empty-channel identity and first arrival have regression coverage and the document route was verified against a populated channel; live empty-channel arrival and other languages still need validation. Run `--discord-checks` for deterministic tests or `--discord-live-check <HWND>` for a 25-second read-only arrival check; these checks do not send Discord messages or save chat text.
 
-Generic document fallback rejects editable or hidden documents and editable ancestors. Whole-document ranges containing editable descendants are withheld because their text cannot be safely separated. The native `--document-fallback-checks` fixture verifies that drafts and subsequent typing stay silent while read-only document text remains available.
+MonitoringCaptureRouter keeps the source process and adapters for one attachment. Known applications stay silent when their landmarks disappear. GenericFeedAdapter requires one visible ARIA log, ARIA feed containing articles, or UI Automation list explicitly named "Chat messages" or "Conversation messages". It confirms identity again after capture and accepts only a continuous sequence of visible rows with new rows or growth of the last row. Reordered, replaced or clipped rows require a fresh baseline. The limits are 512 rows and 100,000 characters. Automatic capture never falls back to whole document ranges.
 
-Discord attribution stays separate from the message body through the speech queue and backend controller. Deterministic formatting runs once on the whole body before it is split; requests retain prepared unit kinds, speech text, and pauses, with locally rebased source ranges and navigation indexes. Silent structural units, such as table separator rows, are not queued. Kokoro adds the author to the first retained unit without reparsing the body. This preserves table and quotation context and prevents names from breaking leading JSON, code fences, or list markers. Windows speech and fallback retain the original author-and-body text of each retained unit. The `--kokoro-playback-lifecycle` checks also cover navigation on both sides of final-segment completion: the audio player must accept a new generation before the session changes state, and completed audio output is released before idle is reported.
+Run `--reader-reliability-checks` for settings recovery, cancelled initialization, clipboard focus changes, feed boundaries, deadlines and completion accounting. Use `--window-monitoring-passive-smoke` for Windows feed, sidebar and ambiguity checks without requesting focus. Run `--window-monitoring-smoke` separately with the synthetic fixture in the foreground to exercise a real Windows accessibility list. The fixture changes its own selection and checks draft suppression. The automated checks do not establish compatibility with a new application version.
+
+Discord attribution stays separate from the message body through the speech queue and backend controller. Deterministic formatting runs once on the whole body before it is split; requests retain prepared unit kinds, speech text, and pauses, with locally rebased source ranges and navigation indexes. Silent structural units, such as table separator rows, are not queued. Kokoro adds the author to the first retained unit without reparsing the body. This preserves table and quotation context and prevents names from breaking leading JSON, code fences, or list markers. Windows speech and fallback use the same prepared body and author prefix. The `--kokoro-playback-lifecycle` checks also cover navigation on both sides of final-segment completion: the audio player must accept a new generation before the session changes state, and completed audio output is released before idle is reported.
 
 A held hotkey attaches a background UI Automation session to the original top-level window. The monitor subscribes to structure, name, text, live-region, and asynchronous-content events and also takes a bounded watchdog snapshot every two seconds. The initial snapshot is a baseline. Later snapshots are compared by runtime ID and text so provider redraws do not replay unchanged content. Descendants are intentionally scoped by the source UI Automation tree rather than process ID because Chromium and Electron can expose hosted text from a different process.
 
@@ -110,19 +112,7 @@ synchronous provider call cannot be forcibly interrupted by token cancellation.
 cancellation and retry admission using a blocked synthetic provider without
 querying another application.
 
-Codex document wrappers are confirmed by a visible transcript landmark within
-that document, using the same class-token validation as conversation capture.
-For these wrappers, monitoring still checks explicit Edit/password controls and
-writable ValuePattern support, but skips the document-wide TextPattern read-only
-attribute. The native
-[attribute API](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextrange-getattributevalue)
-evaluates the entire range, including hidden text. In a recorded failing thread,
-this query alone took 16.6 seconds; repeated scans also prevented useful speech
-capture. Nested editors and generic documents retain their own editability checks.
-Recognition is not inferred from the executable name or title and is cached only
-for the current snapshot's element inspection. Run `--monitoring-document-checks`
-for the policy and synthetic writable/read-only document regressions. A successful
-test does not establish that every future Codex layout exposes the same landmarks.
+Automatic monitoring excludes unscoped documents. The generic and Codex readers check cached editability metadata inside the selected area and skip embedded documents. A separate focused-editor probe can fingerprint drafts for echo suppression without scanning other editors. Run `--monitoring-document-checks` for the document, overlay and scoped transcript tests.
 
 Codex capture first discovers visible transcript and dialog landmarks using only
 cached structural metadata. It then reads text only beneath the unique selected
@@ -141,8 +131,7 @@ arrays; managed ancestor paths supply the existing context filters without
 live parent walks, per-ancestor cache requests or TextPattern range queries.
 Each snapshot gets a new tree, bounded to 20,000 parsed nodes, 128 levels and
 2,000,000 text characters. Explicit editors, passwords, writable/unknown value
-metadata and embedded documents are excluded; generic applications retain their
-existing editability checks. Mounted transcript content below the viewport stays
+metadata and embedded documents are excluded. Mounted transcript content below the viewport stays
 eligible. The bulk provider request itself remains synchronous and cannot be
 interrupted mid-call. `--monitoring-document-checks` covers local cached frames;
 `--codex-scope-check <window-handle>` is an explicit live check that also rejects
@@ -242,7 +231,7 @@ dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSeque
 
 The generated `index.html` contains side-by-side text and audio for the accepted preparation policy and its preserve-original controls. Git ignores these artifacts.
 
-Normal Kokoro playback applies the accepted text-preparation policy before synthesis. This includes explicit ellipsis pauses and conservative shortening of recognised opaque identifiers. Windows speech and automatic Windows fallback receive the original selected text. See the [pronunciation review notes](pronunciation-notes.md) for accepted dictionary entries and listening outcomes.
+Normal Kokoro playback applies the accepted text-preparation policy before synthesis. This includes explicit ellipsis pauses and conservative shortening of recognised opaque identifiers. Windows speech and automatic Windows fallback use the same formatted reading units. Voice rendering and contextual pronunciation remain backend-specific. See the [pronunciation review notes](pronunciation-notes.md) for accepted dictionary entries and listening outcomes.
 
 Calendar preparation recognises valid `yyyy-MM-dd` dates and day/month names with an optional year. It adds an ordinal day but no leading article, preserving any existing "the" in the sentence. Three-part versions such as `1.21.7` use explicit point separators; ordinary decimals and IP addresses are left to the existing policy. Drive-letter colons are spoken for folders and roots as well as recognised files. Long digit runs embedded in technical tokens are spelled out to avoid a Misaki number-conversion exception that can otherwise trigger Windows fallback. This safeguard also applies to tables and JSON; standalone quantities keep their existing treatment. Source text and navigation ranges are unchanged.
 

@@ -12,6 +12,14 @@ internal static class ClipboardCaptureChecks
 
     public static async Task RunAsync()
     {
+        var switched = new FakeCapturePlatform
+        {
+            PostCopyAction = platform => platform.ForegroundWindow = (IntPtr)303,
+            SendCopyAction = platform => platform.ReplaceClipboard("unrelated text")
+        };
+        var capture = await CaptureAsync(switched);
+        Assert(switched.SendCopyCalls == 0 && switched.RestoreCalls == 1 && capture.Text is null,
+            "A focus change must abort the shortcut and restore the clipboard.");
         await CheckPostedCopyRestoresSnapshotAsync();
         await CheckFallbackCopyOnlyRunsAfterNoChangeAsync();
         await CheckNonTextCopyDoesNotTriggerDuplicateCopyAsync();

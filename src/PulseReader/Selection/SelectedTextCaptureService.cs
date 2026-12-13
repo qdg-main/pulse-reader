@@ -130,8 +130,14 @@ internal sealed class SelectedTextCaptureService
                     }
                     else
                     {
-                        _platform.RestoreForegroundWindow(selectedApplicationWindow);
-                        if (!_platform.SendCopyShortcut())
+                        // Never steal focus or send input to the user's new window.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (_platform.GetForegroundWindowHandle() != selectedApplicationWindow)
+                        {
+                            automationAllowed = false;
+                            error = "The original application is no longer active.";
+                        }
+                        else if (!_platform.SendCopyShortcut())
                         {
                             error = "Windows could not send the copy command.";
                         }

@@ -45,7 +45,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
     private PlaybackIslandSessionPosition? _monitoringIslandPosition;
     private WindowTextMonitoringSession? _monitoringSession;
     private MonitoringSpeechQueue? _monitoringSpeechQueue;
-    private readonly List<MonitoredTextEventArgs> _pendingMonitoredText = [];
+    private readonly MonitoringPlaybackBuffer _pendingMonitoredText = new();
     private PlaybackIslandPlacement _playbackPlacement;
     private PlaybackIslandPlacement _monitoringPlacement;
     private bool _monitoringInitializing;
@@ -856,12 +856,8 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         if (_pendingThinkingUpdate is { } thinking && thinking.ContextVersion == session.ContextVersion)
             queue.UpdateThinking(thinking.Snapshot);
         _pendingThinkingUpdate = null;
-        foreach (var pending in _pendingMonitoredText)
-        {
-            EnqueueMonitoredText(queue, pending);
-        }
-
-        _pendingMonitoredText.Clear();
+        if (session.IsContextSuspended) _pendingMonitoredText.Clear();
+        else _pendingMonitoredText.Drain(queue, session.ContextVersion);
         UpdateSpeakingState();
     }
 
@@ -920,11 +916,12 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
                 if (_monitoringInitializing || _monitoringSpeechQueue is null)
                 {
-                    _pendingMonitoredText.Add(eventArgs);
+                    if (!_pendingMonitoredText.TryAdd(eventArgs))
+                        OnMonitoringQueueCapacityReached(_monitoringSpeechQueue, EventArgs.Empty);
                 }
                 else
                 {
-                    EnqueueMonitoredText(_monitoringSpeechQueue, eventArgs);
+                    MonitoringPlaybackBuffer.EnqueueMonitoredText(_monitoringSpeechQueue, eventArgs);
                 }
             });
 
@@ -946,26 +943,6 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
             if (_monitoringInitializing) _pendingThinkingUpdate = eventArgs;
             else _monitoringSpeechQueue?.UpdateThinking(eventArgs.Snapshot);
         });
-
-    internal static void EnqueueMonitoredText(
-        MonitoringSpeechQueue queue,
-        MonitoredTextEventArgs eventArgs)
-    {
-        if (eventArgs.CompletedRevision is { } revision)
-        {
-            queue.ReconcileCompletedResponse(revision.DraftUnits, revision.FinalUnits, revision.PublishedDraftIndices,
-                revision.DraftPrefixOffset, revision.FinalPrefixOffset, revision.EarlierOpening);
-        }
-        else if (eventArgs.BeginsCompletedResponse)
-        {
-            queue.EnqueueCompletedResponse(eventArgs.Text);
-        }
-        else
-        {
-            queue.EnqueueMonitoredText(eventArgs.Text, eventArgs.IsDiscreteMessage, eventArgs.SpeechRequest,
-                eventArgs.PlaybackFinished);
-        }
-    }
 
     private void OnMonitoredWorkerStopped(object? sender, MonitoringWorkerStoppedEventArgs eventArgs) =>
         RunOnUiThread(
@@ -1014,7 +991,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
                 _monitoringSpeechQueue?.Pause();
                 ShowNotification(
                     "Monitoring paused",
-                    "The unread monitoring queue reached its safety limit. Resume after listening or detach from the window.",
+                    "The unread queue reached its limit. Some text was skipped. Resume playback or detach from the window.",
                     ToolTipIcon.Warning);
             });
 
@@ -1325,6 +1302,9 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         _shutdownCancellation.Cancel();
         _hotkeyGestureCancellation?.Cancel();
 
+        // The hold gesture owns the initial selection transaction, including
+        // non-cancellable clipboard restoration after the monitor has attached.
+        if (_hotkeyGestureTask is { } gesture) await gesture;
         if (_updateTask is not null) await _updateTask;
 
         if (_modelSetupForm is { } setup)
@@ -1349,6 +1329,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         _settingsForm.CloseForApplicationExit();
         _hotkeyManager.Dispose();
         _trayIcon.Visible = false;
+        await _speech.DisposeAsync();
         ExitThread();
     }
 

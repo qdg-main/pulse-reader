@@ -12,15 +12,18 @@ internal sealed record LmStudioTextNode(string Key, int Type, string Text,
 
 internal sealed class LmStudioConversationAdapter
 {
-    private readonly CodexConversationAdapter _conversation = new("lmstudio-message");
+    private readonly StreamingConversationAssembler _conversation = new("lmstudio-message");
     private bool? _isLmStudio;
     public bool IsRecognized => _isLmStudio is true;
 
     public WindowTextSnapshot? TryRead(UIA.IUIAutomation automation,
-        UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter)
+        UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter, MonitoringCaptureContext? capture = null)
     {
         _isLmStudio ??= IsLmStudioProcess(source.CurrentProcessId);
         if (!IsRecognized) return null;
+        capture ??= new MonitoringCaptureContext();
+        var scope = ConversationLandmarks.Find(automation, source, discord: false, capture);
+        if (scope is null) return Unavailable();
         // Capture raw-view structure and the small property set in one provider
         // request. Per-property COM round trips made generation/layout churn
         // exceed the old one-second scan limit and repeatedly baseline answers.
@@ -34,7 +37,7 @@ internal sealed class LmStudioConversationAdapter
             UIA.UIA_PropertyIds.UIA_IsPasswordPropertyId, UIA.UIA_PropertyIds.UIA_RuntimeIdPropertyId,
             UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, UIA.UIA_PropertyIds.UIA_ExpandCollapseExpandCollapseStatePropertyId })
             request.AddProperty(property);
-        var cached = source.BuildUpdatedCache(request);
+        var cached = capture.Read("capture-lmstudio-thread", () => scope.Body.BuildUpdatedCache(request));
         var count = 0;
         var characters = 0;
         var tree = ReadNode(cached, 0, false);
@@ -42,6 +45,7 @@ internal sealed class LmStudioConversationAdapter
 
         LmStudioTextNode ReadNode(UIA.IUIAutomationElement element, int depth, bool withinMessages)
         {
+            capture.Check();
             if (++count > 12000 || depth > 64)
                 throw new InvalidOperationException("LM Studio's message tree exceeded the bounded capture budget.");
             var type = element.CachedControlType;
@@ -74,7 +78,7 @@ internal sealed class LmStudioConversationAdapter
     internal WindowTextSnapshot ReadFrame(LmStudioTextNode frame, WindowTextFingerprinter fingerprinter)
     {
         var nodes = Descendants(frame).ToArray();
-        if (nodes.Any(n => !n.Hidden && n.Role == "dialog")) return Unavailable();
+        if (nodes.Any(n => !n.Hidden && n.Role is "dialog" or "alertdialog")) return Unavailable();
         // This exists even in a new empty chat. Its identity must not depend on
         // the appearance of the first message, the sidebar or the composer.
         var threads = nodes.Where(n => !n.Hidden && n.AutomationId == "chat-terminal-scroll-container").ToArray();

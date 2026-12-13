@@ -63,7 +63,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         var now = DateTimeOffset.UtcNow;
         var changed = DateTimeOffset.MinValue;
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new(view)), now);
@@ -103,7 +103,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.ContextChanged += (_, e) => queue.SetContextSuspended(e.Suspended);
         var now = DateTimeOffset.UtcNow;
         var changed = DateTimeOffset.MinValue;
@@ -187,7 +187,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:single-final-opening";
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
@@ -304,7 +304,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:late-final-opening";
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
@@ -335,7 +335,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -368,7 +368,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -399,7 +399,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("t3:view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -430,7 +430,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService { DelayPreparation = mode == "preparing" };
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:filtered-occurrences";
         WindowTextSnapshot Snapshot(string body, bool final) => new([
             new(cycle + (final ? ":answer" : ":working"), body,
@@ -503,7 +503,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:published-occurrences";
         var changedAt = DateTimeOffset.MinValue;
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
@@ -773,12 +773,14 @@ internal static class CompletedResponseRevisionChecks
         private TaskCompletionSource<SpeechStartResult>? _preparation;
         public bool DelayPreparation { get; set; }
         public int StartedCount { get; private set; }
+        public PlaybackOutcome LastOutcome { get; private set; }
         public SpeechPlaybackState State { get; private set; }
         public event EventHandler? SpeakingStateChanged;
 
         public Task<SpeechStartResult> TrySpeakAsync(string text)
         {
             State = DelayPreparation ? SpeechPlaybackState.Preparing : SpeechPlaybackState.Speaking;
+            LastOutcome = PlaybackOutcome.Unknown;
             StartedCount++;
             _started.Writer.TryWrite(text);
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
@@ -794,8 +796,10 @@ internal static class CompletedResponseRevisionChecks
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             _preparation!.TrySetResult(SpeechStartResult.Success());
         }
-        public void Complete()
+        public void Complete() => End(PlaybackOutcome.Completed);
+        private void End(PlaybackOutcome outcome)
         {
+            LastOutcome = outcome;
             State = SpeechPlaybackState.Idle;
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -813,7 +817,7 @@ internal static class CompletedResponseRevisionChecks
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             return true;
         }
-        public void Stop() => Complete();
+        public void Stop() => End(PlaybackOutcome.Stopped);
         public void Dispose() => _started.Writer.TryComplete();
     }
 }

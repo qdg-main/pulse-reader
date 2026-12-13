@@ -1,0 +1,107 @@
+using PulseReader.Monitoring;
+using PulseReader.Speech;
+
+internal static class ReadingAreaChecks
+{
+    public static async Task RunAsync()
+    {
+        static CachedCodexTranscriptNode Text(string key, string text, string role = "") =>
+            new(key, 50020, text, "", role, []);
+        static CachedCodexTranscriptNode Log(params CachedCodexTranscriptNode[] children) =>
+            new("feed", 50026, "", "", "log", children);
+        var adapter = new GenericFeedAdapter();
+        var first = Text("first", "An existing message.");
+        var unrelated = new[] { "complementary", "status", "toolbar", "alert", "textbox", "dialog", "search" }
+            .Select(role => Text(role, "Never speak this.", role)).ToArray();
+        var start = adapter.Observe(Log([first, ..unrelated]), "log");
+        Require(start.Blocks.Count == 1 && start.Blocks[0].Text == first.Text, "A secondary region was included.");
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(start, now);
+        void Process(WindowTextSnapshot frame)
+        {
+            now = now.AddSeconds(3);
+            session.ProcessSnapshot(frame, now, ref last);
+            session.ProcessSettled(now.AddSeconds(2.5), ref last);
+        }
+        var second = Text("second", "This is a new incoming sentence.");
+        var updated = Log(first, second);
+        Process(adapter.Observe(updated, "log"));
+        Process(adapter.Observe(updated, "log"));
+        Require(spoken.SequenceEqual([second.Text]), "History was spoken or new feed content was lost.");
+        Process(adapter.Observe(Log(Text("older", "Historical text."), first, second), "log"));
+        Require(session.IsContextSuspended, "Prepending history did not suspend.");
+        Process(adapter.Observe(updated, "log"));
+        Process(adapter.Observe(updated, "log"));
+        Require(!session.IsContextSuspended && spoken.Count == 1, "Resume replayed history.");
+        Process(adapter.Observe(Log(first, Text("second", "An unrelated replacement.")), "log"));
+        Require(session.IsContextSuspended && spoken.Count == 1, "A rewritten feed escaped.");
+        Require(adapter.Observe(Log(first) with { Role = "document" }, "log").Context?.ViewKey == "",
+            "An ordinary document became a feed.");
+        Require(adapter.Observe(Log(Text("secret", "Private.") with { Password = true }), "log").Blocks.Count == 0,
+            "Password text escaped.");
+        Require(adapter.Observe(Log(Text("large", new string('a', GenericFeedAdapter.MaximumCharacters + 1))), "log")
+            .Context?.ViewKey == "", "Oversized capture was truncated into eligible speech.");
+        foreach (var process in new[] { "codex", "discord", "lm studio", "t3 code", "t3 code (beta)" })
+            Require(!MonitoringCaptureRouter.CanUseGeneric(process, false), "Known application fell through to generic capture.");
+        Require(!MonitoringCaptureRouter.CanUseGeneric("other", true), "Lost transcript widened a known session.");
+
+        var oversized = new WindowTextAccumulator();
+        try
+        {
+            oversized.Append(new(new string('x', WindowTextSnapshotReader.MaximumCachedTranscriptCharacters + 1), true, true));
+            throw new InvalidOperationException("The assembly budget was ignored.");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("assembly limit", StringComparison.Ordinal)) { }
+        Require(!oversized.HasPendingText, "An oversized partial message was retained.");
+
+        var list = new GenericFeedAdapter();
+        list.Observe(Log(first), "log");
+        var batch = list.Observe(Log(first, second, Text("third", "Another separate post.")), "log");
+        Require(batch.Blocks.Select(b => b.ContainerKey).Distinct().Count() == 3,
+            "Independent feed posts shared a provisional fragment container.");
+
+        var startup = new MonitoringPlaybackBuffer();
+        Require(startup.TryAdd(new("Pending selection."))
+            && !startup.TryAdd(new(new string('x', MonitoringSpeechQueue.MaximumMonitoredQueueCharacters)))
+            && !startup.TryAdd(new("No fragments after overflow.")), "Initial capture buffer did not enforce its budget.");
+        startup.Clear();
+        Require(startup.TryAdd(new("Fresh context.")), "Startup buffer stayed blocked after a context change.");
+
+        var messages = new DiscordMessageTracker();
+        var epoch = DateTimeOffset.FromUnixTimeMilliseconds(1420070400000L);
+        messages.EstablishBaseline(new([]), epoch);
+        messages.Observe(new([new("chat-messages-1-2", "New message.")]), epoch);
+        Require(messages.TimeUntilReady(epoch) == TimeSpan.FromMilliseconds(700)
+            && messages.TimeUntilReady(epoch.AddSeconds(1)) == TimeSpan.Zero, "Missing discrete message deadline.");
+        await CheckPlaybackOutcomesAsync();
+        Console.WriteLine("PASS: confirmed feeds, silent transitions, capture budgets, discrete deadlines and playback outcomes.");
+    }
+
+    private static async Task CheckPlaybackOutcomesAsync()
+    {
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        var finished = 0;
+        foreach (var outcome in new[] { PlaybackOutcome.Stopped, PlaybackOutcome.Failed,
+                     PlaybackOutcome.Cancelled, PlaybackOutcome.Completed })
+        {
+            queue.EnqueueMonitoredText($"Message {outcome}.", playbackFinished: () => Interlocked.Increment(ref finished));
+            await speech.TakeStartedAsync();
+            speech.End(outcome);
+        }
+        // A following start proves both the idle callback and the worker continuation ran.
+        queue.EnqueueMonitoredText("Final marker.");
+        await speech.TakeStartedAsync();
+        Require(Volatile.Read(ref finished) == 1, "Playback was credited twice or after interruption.");
+        speech.Complete();
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

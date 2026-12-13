@@ -58,7 +58,7 @@ The default configuration is:
 }
 ```
 
-Manual edits take effect at the next launch. If the file is missing or invalid, Pulse Reader recreates it with the default Kokoro settings and `Ctrl + Shift + Space` hotkey.
+Manual edits take effect at the next launch. A missing file is created with the default Kokoro settings and `Ctrl + Shift + Space` hotkey. If a setting is invalid, Pulse Reader uses its default while keeping other valid preferences. When the entire file is unreadable, it starts with defaults in memory. Saving recovered settings preserves the previous file as `config.json.<unique-id>.bak` in the same folder.
 
 ## Update checks
 
@@ -209,6 +209,8 @@ While manual text is queued, preparing, paused, or playing, a normal hotkey pres
 If monitoring was paused partway through a sentence, manual reading temporarily parks that sentence. Resuming monitoring afterward restarts it from the beginning; manual playback does not unpause the feed.
 
 Window monitoring is activated per session rather than stored as a persistent setting. Hold the configured hotkey for about 650 ms to attach to the active window. The control bar appears at the threshold without waiting for release, then shows the listening state once capture is ready. A short rising three-pulse sound confirms successful attachment instead of a Windows notification. Holding the hotkey again on the same window detaches with the falling version; the close button and tray-menu stop action remain silent. If text was selected, copying that selection waits until the keys are released. Hold the hotkey on another window to transfer the session. A normal hotkey press retains the existing selected-text behaviour. If attachment or the capture worker fails, a Windows notification still reports the problem; hold the hotkey again to reattach.
+
+An attachment sound confirms the window is being watched. Automatic speech waits for one identifiable conversation. Outside the dedicated integrations, Pulse Reader recognises an accessibility log, an article feed or a message list named **Chat messages** or **Conversation messages**. It ignores ordinary documents and changing labels. A second candidate, modal dialog, scroll away from the live edge when reported by the application, or a rewritten message list can suspend reading. After the feed settles, the current messages become a fresh silent baseline. Select and read text manually if you want to hear something it skipped.
 
 In Codex, changing conversation views stops the old monitored speech and treats the new view's existing text as a fresh baseline. Scrolling through an existing final answer does not read it automatically; select that text and use the normal hotkey to read it. Leaving the conversation view suspends monitoring without detaching; returning resumes after the view settles. Hiding the sidebar or opening a non-modal thread-status popover does not interrupt monitoring; the popover's contents are not read. Full modal dialogs still suspend monitoring. An uncertain view rebuild is also baselined conservatively, so updates arriving during that transition may not be read. Manual selections and an explicit playback pause remain under your control.
 

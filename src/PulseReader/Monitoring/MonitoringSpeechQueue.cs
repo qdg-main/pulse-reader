@@ -38,6 +38,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     private readonly Task _worker;
     private MonitoringSpeechItem? _currentItem;
     private bool _currentItemHasStartedPlayback;
+    private bool _completionReported;
     private MonitoringSpeechItem? _parkedMonitoringItem;
     private MonitoringSpeechItem? _yieldedForManual;
     private MonitoringSpeechItem? _supersededMonitoringItem;
@@ -605,7 +606,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
 
                 lock (_stateLock)
                 {
-                    if (result.Started && CanPlayLocked(item)) item.PlaybackFinished?.Invoke();
+                    if (result.Started && CanPlayLocked(item)) ReportCompletionLocked(item);
+                    _completionReported = false;
                     _currentItem = null;
                     _currentItemHasStartedPlayback = false;
                     _yieldedForManual = null;
@@ -755,6 +757,13 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         }
     }
 
+    private void ReportCompletionLocked(MonitoringSpeechItem item)
+    {
+        if (_completionReported || _speech.LastOutcome != PlaybackOutcome.Completed) return;
+        _completionReported = true;
+        item.PlaybackFinished?.Invoke();
+    }
+
     private void OnSpeechStateChanged(object? sender, EventArgs eventArgs)
     {
         var shouldPause = false;
@@ -766,7 +775,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 if (_speech.State is SpeechPlaybackState.Speaking or SpeechPlaybackState.Paused)
                     _currentItemHasStartedPlayback = true;
                 else if (_currentItemHasStartedPlayback && _speech.State == SpeechPlaybackState.Idle)
-                    item.PlaybackFinished?.Invoke();
+                    ReportCompletionLocked(item);
             }
             shouldStop = !_disposed && _currentItem is { } current
                 && !CanPlayLocked(current)

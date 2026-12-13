@@ -142,6 +142,19 @@ internal static class ConfigurationChecks
                 && invalidResult.SpeechBackend == SpeechBackend.Kokoro
                 && invalidResult.Warning is not null,
                 "An invalid speech backend did not fall back to the default configuration.");
+            const string damaged = """{"speechVolume":34,"hotkey":null,"windowsSpeechRate":99,"speechBackend":"bad","showPlaybackControls":false}""";
+            File.WriteAllText(service.ConfigPath, damaged);
+            var repaired = service.LoadOrCreate();
+            Assert(repaired.UsedDefaults && repaired.Warning is not null
+                && repaired.Configuration.SpeechVolume == 34 && !repaired.Configuration.ShowPlaybackControls
+                && repaired.Configuration.WindowsSpeechRate == 0 && repaired.Hotkey == HotkeyDefinition.Default
+                && File.ReadAllText(service.ConfigPath) == damaged, "Invalid fields destroyed unrelated preferences.");
+            Assert(service.TrySave(repaired.Configuration, out _)
+                && File.ReadAllText(Directory.GetFiles(Path.GetDirectoryName(service.ConfigPath)!, "config.json.*.bak").Single()) == damaged,
+                "Saving recovered settings did not preserve the original.");
+            File.WriteAllText(service.ConfigPath, "{");
+            Assert(service.LoadOrCreate().Warning is not null && File.ReadAllText(service.ConfigPath) == "{",
+                "Malformed configuration was overwritten on load.");
         }
         finally
         {

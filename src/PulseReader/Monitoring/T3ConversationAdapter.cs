@@ -9,7 +9,7 @@ internal sealed class T3ConversationAdapter
     internal const string ImagePreviewName = "Expanded image preview";
     private const int AssistantHistoryLimit = 4096;
     private const int MinimumRebuiltReplyMatchLength = 200;
-    private readonly CodexConversationAdapter _conversation = new("t3-message");
+    private readonly StreamingConversationAssembler _conversation = new("t3-message");
     private readonly HashSet<string> _recentAssistantRows = new(StringComparer.Ordinal);
     private readonly Queue<string> _assistantRowOrder = new();
     private readonly HashSet<string> _recentPromptHashes = new(StringComparer.Ordinal);
@@ -413,7 +413,7 @@ internal sealed class T3ConversationAdapter
 
 internal static partial class WindowTextSnapshotReader
 {
-    private static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
+    internal static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
         UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter,
         T3ConversationAdapter adapter, MonitoringCaptureContext capture)
     {

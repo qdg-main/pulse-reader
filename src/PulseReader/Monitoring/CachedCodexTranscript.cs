@@ -13,13 +13,13 @@ internal static partial class WindowTextSnapshotReader
 {
     private const int MaximumCachedTranscriptNodes = 20000;
     private const int MaximumCachedTranscriptDepth = 128;
-    private const int MaximumCachedTranscriptCharacters = 2_000_000;
+    internal const int MaximumCachedTranscriptCharacters = 2_000_000;
     private static readonly Regex CodexWorkingDuration = new(
         @"\AWorking for [0-9]+[hms](?: [0-9]+[hms])*\z", RegexOptions.NonBacktracking);
     private static readonly Regex CodexCollapsedHistoryLabel = new(
         @"\A[0-9]+ previous messages?\z", RegexOptions.NonBacktracking);
 
-    private static CachedCodexTranscriptNode CacheCodexTranscript(UIA.IUIAutomation automation,
+    internal static CachedCodexTranscriptNode CacheCodexTranscript(UIA.IUIAutomation automation,
         UIA.IUIAutomationElement transcript, string viewKey, MonitoringCaptureContext capture)
     {
         var request = automation.CreateCacheRequest();
@@ -66,11 +66,12 @@ internal static partial class WindowTextSnapshotReader
                     children.Add(Read(cachedChildren.GetElement(index), depth + 1, $"{path}.{index}"));
             }
             var bounds = element.CachedBoundingRectangle;
-            var patterns = CachedMonitoringPatterns.FromProperties(
-                element.GetCachedPropertyValue(UIA.UIA_PropertyIds.UIA_IsValuePatternAvailablePropertyId),
-                element.GetCachedPropertyValue(UIA.UIA_PropertyIds.UIA_ValueIsReadOnlyPropertyId), null);
+            var available = MonitoringEditabilityPolicy.Boolean(
+                element.GetCachedPropertyValue(UIA.UIA_PropertyIds.UIA_IsValuePatternAvailablePropertyId));
+            var readOnly = MonitoringEditabilityPolicy.Boolean(
+                element.GetCachedPropertyValue(UIA.UIA_PropertyIds.UIA_ValueIsReadOnlyPropertyId));
             return new(key, type, text, element.CachedClassName ?? "", element.CachedAriaRole ?? "", children,
-                element.CachedIsOffscreen != 0, password, patterns.ValueAvailable, patterns.ValueReadOnly,
+                element.CachedIsOffscreen != 0, password, available, readOnly,
                 element.CachedAutomationId ?? "", element.CachedAriaProperties ?? "",
                 Rectangle.FromLTRB(bounds.left, bounds.top, bounds.right, bounds.bottom));
         }
@@ -123,15 +124,11 @@ internal static partial class WindowTextSnapshotReader
             // Recognised transcripts are read-only message surfaces. Exclude
             // explicit editors, passwords and writable/uncertain value controls
             // from cached metadata; never inspect whole TextPattern ranges.
-            var isEditable = node.Password || node.Type == 50004
-                || node.Role is "textbox" or "searchbox"
-                || node.ValueAvailable is null
-                || node.ValueAvailable is true && node.ValueReadOnly is not true
-                || node.AriaProperties.Split(';').Any(value => value.Trim().Equals("readonly=false", StringComparison.OrdinalIgnoreCase));
+            var isEditable = MonitoringEditabilityPolicy.IsEditable(node);
             var metadata = new WindowTextDiagnosticAncestor(node.Type, node.ClassName, node.Role, node.AutomationId);
             path.Add(new(node.Key, metadata, IsStatusElement(node.Type, node.Role), IsInteractiveChromeElement(node.Type),
                 IsAccessibilityOnlyClass(node.ClassName), IsAuxiliaryChromeElement(node.Type, node.ClassName, node.Role),
-                isEditable, depth == 0, null));
+                isEditable, depth == 0));
             if (!node.Password && node.Type is 50020 or 50007 && node.Text.Trim().Length > 0)
             {
                 var ancestors = path.AsEnumerable().Reverse().Take(MaximumEditableAncestorDepth).ToArray();

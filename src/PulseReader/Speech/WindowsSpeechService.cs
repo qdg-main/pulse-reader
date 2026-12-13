@@ -45,45 +45,58 @@ internal sealed class WindowsSpeechService : IConfigurableWindowsSpeechService
         }
     }
 
+    public PlaybackOutcome LastOutcome { get; private set; }
+
     public bool IsSpeaking => State != SpeechPlaybackState.Idle;
 
     public event EventHandler? SpeakingStateChanged;
 
-    public Task<SpeechStartResult> TrySpeakAsync(string text)
-    {
-        if (_disposed)
-        {
-            return Task.FromResult(
-                SpeechStartResult.Failure("Windows speech synthesis is unavailable."));
-        }
+    private long _generation;
 
+    public Task<SpeechStartResult> TrySpeakAsync(string text) => TrySpeakAsync(new SpeechRequest(text));
+
+    public async Task<SpeechStartResult> TrySpeakAsync(SpeechRequest request)
+    {
+        long generation;
         lock (_stateLock)
         {
+            if (_disposed) return SpeechStartResult.Failure("Windows speech synthesis is unavailable.");
             if (_state != SpeechPlaybackState.Idle)
-            {
-                return Task.FromResult(
-                    SpeechStartResult.Failure("Windows speech synthesis is already active."));
-            }
+                return SpeechStartResult.Failure("Windows speech synthesis is already active.");
+            generation = ++_generation;
+            LastOutcome = PlaybackOutcome.Unknown;
+            _state = SpeechPlaybackState.Preparing;
+        }
+        SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
 
-            try
+        SpeechStartResult result;
+        try
+        {
+            var spoken = await Task.Run(() => request.Prepare().BuildSpokenText());
+            lock (_stateLock)
             {
+                if (_disposed || generation != _generation) return SpeechStartResult.CanceledResult;
+                if (string.IsNullOrWhiteSpace(spoken)) throw new InvalidOperationException("No speakable text.");
                 ApplySettings();
                 _state = SpeechPlaybackState.Speaking;
-                _currentPrompt = _synthesizer.SpeakAsync(text);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException
-                                              or ArgumentException
-                                              or PlatformNotSupportedException)
-            {
-                _state = SpeechPlaybackState.Idle;
-                _currentPrompt = null;
-                return Task.FromResult(
-                    SpeechStartResult.Failure("Windows could not start speech synthesis."));
+                _currentPrompt = _synthesizer.SpeakAsync(spoken);
+                result = SpeechStartResult.Success();
             }
         }
-
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException
+            or NotSupportedException or System.Runtime.InteropServices.ExternalException)
+        {
+            lock (_stateLock)
+            {
+                if (_disposed || generation != _generation) return SpeechStartResult.CanceledResult;
+                LastOutcome = PlaybackOutcome.Failed;
+                _state = SpeechPlaybackState.Idle;
+                _currentPrompt = null;
+                result = SpeechStartResult.Failure("Windows could not start speech synthesis.");
+            }
+        }
         SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
-        return Task.FromResult(SpeechStartResult.Success());
+        return result;
     }
 
     public void UpdateSettings(WindowsSpeechSettings settings)
@@ -128,6 +141,8 @@ internal sealed class WindowsSpeechService : IConfigurableWindowsSpeechService
         {
             if (_state != SpeechPlaybackState.Idle)
             {
+                _generation++;
+                LastOutcome = PlaybackOutcome.Stopped;
                 _state = SpeechPlaybackState.Idle;
                 _currentPrompt = null;
                 stateChanged = true;
@@ -205,6 +220,8 @@ internal sealed class WindowsSpeechService : IConfigurableWindowsSpeechService
         {
             if (ReferenceEquals(eventArgs.Prompt, _currentPrompt))
             {
+                LastOutcome = eventArgs.Error is not null ? PlaybackOutcome.Failed
+                    : eventArgs.Cancelled ? PlaybackOutcome.Cancelled : PlaybackOutcome.Completed;
                 _currentPrompt = null;
                 _state = SpeechPlaybackState.Idle;
                 stateChanged = true;

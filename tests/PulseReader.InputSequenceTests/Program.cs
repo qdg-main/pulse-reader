@@ -30,6 +30,16 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             await UpdatePackageCatalogChecks.RunAsync(args[1]);
             return;
         }
+        if (args is ["--reader-reliability-checks"])
+        {
+            WindowMonitoringChecks.CheckNumberedListBodyRecovery();
+            await ReadingAreaChecks.RunAsync();
+            await ContextualPronunciationChecks.RunAsync();
+            ConfigurationChecks.Run();
+            await SpeechServiceChecks.RunAsync();
+            await ClipboardCaptureChecks.RunAsync();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--update-qualification-payload-checks")
         {
             UpdateQualificationPayloadChecks.Run();
@@ -392,6 +402,12 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         if (args.Contains("--ui-automation-manual-provider", StringComparer.OrdinalIgnoreCase))
         {
             await UiAutomationSmokeChecks.RunManualProviderAsync();
+            return;
+        }
+
+        if (args is ["--window-monitoring-passive-smoke"])
+        {
+            await WindowMonitoringSmokeChecks.RunAsync(checkFocusedEditor: false);
             return;
         }
 

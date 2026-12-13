@@ -13,9 +13,9 @@ internal sealed class DiscordConversationAdapter
     public bool IsRecognized => _recognized is true;
 
     public WindowTextSnapshot? TryRead(UIA.IUIAutomation automation, UIA.IUIAutomationElement source,
-        WindowTextFingerprinter? fingerprinter = null)
+        WindowTextFingerprinter? fingerprinter = null, MonitoringCaptureContext? capture = null)
     {
-        var frame = Capture(automation, source);
+        var frame = Capture(automation, source, capture);
         return frame is null ? null : ReadFrame(frame, _authors, fingerprinter);
     }
 
@@ -149,10 +149,13 @@ internal sealed class DiscordConversationAdapter
         .Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(c => c == token || c.StartsWith(token + "_", StringComparison.Ordinal));
     private static WindowTextSnapshot Unavailable() => new([], Context: new(""), IsDiscreteFeed: true);
 
-    internal DiscordTextNode? Capture(UIA.IUIAutomation automation, UIA.IUIAutomationElement source)
+    internal DiscordTextNode? Capture(UIA.IUIAutomation automation, UIA.IUIAutomationElement source, MonitoringCaptureContext? capture = null)
     {
         _recognized ??= IsDiscordProcess(source.CurrentProcessId);
         if (!IsRecognized) return null;
+        capture ??= new MonitoringCaptureContext();
+        var scope = ConversationLandmarks.Find(automation, source, discord: true, capture);
+        if (scope is null) return new(0, "", "", "", "", []);
         var request = automation.CreateCacheRequest();
         request.TreeScope = UIA.TreeScope.TreeScope_Subtree;
         request.TreeFilter = automation.RawViewCondition;
@@ -160,15 +163,27 @@ internal sealed class DiscordConversationAdapter
         foreach (var property in new[] { UIA.UIA_PropertyIds.UIA_ControlTypePropertyId,
             UIA.UIA_PropertyIds.UIA_NamePropertyId, UIA.UIA_PropertyIds.UIA_AutomationIdPropertyId,
             UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
-            UIA.UIA_PropertyIds.UIA_IsOffscreenPropertyId, UIA.UIA_PropertyIds.UIA_IsPasswordPropertyId,
-            UIA.UIA_PropertyIds.UIA_ValueValuePropertyId })
+            UIA.UIA_PropertyIds.UIA_IsOffscreenPropertyId, UIA.UIA_PropertyIds.UIA_IsPasswordPropertyId })
             request.AddProperty(property);
         var count = 0;
         var characters = 0;
-        return Read(source.BuildUpdatedCache(request), 0, false);
+        var children = new List<DiscordTextNode>
+        {
+            Read(capture.Read("capture-discord-list", () => scope.Body.BuildUpdatedCache(request)), 0, false)
+        };
+        if (scope.Composer is { } editor)
+            children.Add(Read(capture.Read("capture-discord-composer", () => editor.BuildUpdatedCache(request)), 0, false));
+        if (scope.Document is { } document && !children[0].Children.Any(row => TryMessageId(row.Id, out _, out _)))
+        {
+            var url = capture.Read("capture-discord-route",
+                () => document.GetCurrentPropertyValue(UIA.UIA_PropertyIds.UIA_ValueValuePropertyId)) as string;
+            children.Add(new(50030, "RootWebArea", "", "", "", [], DocumentUrl: url ?? ""));
+        }
+        return new(0, "", "", "", "", children);
 
         DiscordTextNode Read(UIA.IUIAutomationElement element, int depth, bool inConversation)
         {
+            capture.Check();
             if (++count > 20000 || depth > 80)
                 throw new InvalidOperationException("Discord's accessibility tree exceeded the capture budget.");
             var type = element.CachedControlType;
@@ -192,9 +207,7 @@ internal sealed class DiscordConversationAdapter
                     children.Add(Read(cached.GetElement(i), depth + 1, inConversation));
             }
             return new(type, id, role, classes, text, children,
-                element.CachedIsOffscreen != 0 || password,
-                type == 50030 && id == "RootWebArea" && !password
-                    ? element.GetCachedPropertyValue(UIA.UIA_PropertyIds.UIA_ValueValuePropertyId) as string ?? "" : "");
+                element.CachedIsOffscreen != 0 || password);
         }
     }
 

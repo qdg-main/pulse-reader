@@ -18,7 +18,7 @@ Kokoro runs locally with `af_heart` as the default voice. After the first model 
 - Provides Windows voice selection, speed, volume, and preview controls
 - Keeps the tray application responsive while speech loads and plays
 - Shows floating controls for pause, resume, reading-unit navigation, and stop
-- Can monitor one window and read newly appearing accessibility text as it arrives
+- Can follow new messages in a recognised conversation or live feed
 - Supports start-with-Windows registration for the current user
 - Checks quietly for stable releases, with an opt-out and a manual tray-menu update action
 
@@ -93,7 +93,7 @@ The application uses the CPU-only Kokoro runtime and does not reserve GPU memory
 
 Pulse Reader first uses the normal Windows copy path. If that produces no text or the clipboard is temporarily unavailable, it makes one bounded Windows UI Automation attempt against the original active window. This recovers selections from compatible custom controls without changing the clipboard. Applications that expose neither a copyable selection nor the UI Automation `TextPattern`, or that run at a higher integrity level, may still not provide a selection. Pulse Reader does not use OCR.
 
-Window monitoring also depends on the source exposing visible text through Windows UI Automation. Pulse Reader reads completed sentences and short settled fragments rather than every arriving token, and filters editable text, repeated submissions, and rapidly changing status labels. It ignores the initial accessibility snapshot, stays attached when another window is active, and stops automatically if the source window closes. Some canvases, terminals, elevated applications, and virtualized or inaccessible content may not expose a usable stream.
+Window monitoring uses Windows UI Automation to identify a conversation. Outside the four dedicated integrations, automatic reading requires one visible log, feed or explicitly named chat list. If the source is unclear, monitoring stays quiet. You can still select text and press the hotkey to read it. Pulse Reader reads completed sentences and short settled fragments rather than every arriving token, and filters editable text, repeated submissions, and rapidly changing status labels. It ignores the initial accessibility snapshot, stays attached when another window is active, and stops automatically if the source window closes. Some canvases, terminals, elevated applications, and virtualized or inaccessible content may not expose a usable stream.
 
 Pulse Reader restores regular clipboard formats after capturing a selection. If another application changes the clipboard before restoration, Pulse Reader leaves the newer contents in place instead of overwriting them. It warns when an application-specific format could not be cloned or restored. Pulse Reader does not manage Windows Clipboard History, and some delayed formats may not survive the temporary copy operation.
 
