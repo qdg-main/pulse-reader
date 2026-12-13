@@ -4,6 +4,8 @@ internal static class CachedCodexTranscriptChecks
 {
     internal static void Run()
     {
+        foreach (var settled in new[] { false, true })
+            foreach (var changed in new[] { false, true }) CheckFollowUp(settled, changed);
         CheckAssistantOnlyTurn(updatedLayout: false);
         CheckAssistantOnlyTurn(updatedLayout: true);
         CheckFinalAfterCollapsedHistory("95 previous messages");
@@ -270,6 +272,43 @@ internal static class CachedCodexTranscriptChecks
             Require(lateMarkerSpeech.SequenceEqual(sentences),
                 "A late completed-work control replayed the opening or lost the unread ending.");
         }
+    }
+
+    private static void CheckFollowUp(bool settled, bool changed)
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var publications = new List<(string Text, long Turn)>();
+        session.TextAvailable += (_, item) => publications.Add((item.Text, item.PlaybackTurn));
+        var adapter = new CodexConversationAdapter();
+        const string first = "First sentence. Another sentence.";
+        const string second = "The next answer.";
+        CachedCodexTranscriptNode Prompt(string id) =>
+            new(id, 50026, "", "bg-user-message", "group", [new(id + "-text", 50020, id, "", "", [])]);
+        CachedCodexTranscriptNode Answer(string id, string body) =>
+            new(id, 50026, "", "relative shrink-0", "group", [
+                new(id + "-header", 50020, "ChatGPT said:", "sr-only", "heading", []),
+                new(id + "-p", 50026, "", "Paragraph-test", "group", [
+                    new(id + "-text", 50020, body, "", "description", [])])]);
+        WindowTextSnapshot Read(params CachedCodexTranscriptNode[] rows) =>
+            WindowTextSnapshotReader.ReadCachedCodexFrame(
+                new("view", 50026, "", "transcriptContent-test", "group", rows), "view", fp, adapter);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        var prompt = Prompt("first");
+        session.EstablishBaseline(Read(prompt), now);
+        session.ProcessSnapshot(Read(prompt, Answer("one", first)), now, ref last);
+        if (settled) session.ProcessSettled(now = now.AddSeconds(2), ref last);
+        var next = Read(prompt, Answer("one", changed ? "Rewritten." : first), Prompt("second"), Answer("two", second));
+        Require(next.CodexPreviousReplyConfirmed == !changed, "Codex did not check the previous answer body.");
+        session.ProcessSnapshot(next, now.AddMilliseconds(100), ref last);
+        session.ProcessSettled(now.AddSeconds(3), ref last);
+        if (changed && !settled)
+            Require(publications.Select(p => p.Text).SequenceEqual([second]), "Unconfirmed Codex draft escaped.");
+        else
+            Require(publications.Select(p => p.Text).SequenceEqual(["First sentence.", "Another sentence.", second])
+                && publications[0].Turn == publications[1].Turn && publications[1].Turn != publications[2].Turn,
+                "A quick Codex follow-up lost the previous final or replaced its queued sentences.");
     }
 
     private static void Require(bool condition, string message)

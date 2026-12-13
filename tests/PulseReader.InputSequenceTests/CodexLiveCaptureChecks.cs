@@ -3,7 +3,7 @@ using UIA = Interop.UIAutomationClient;
 
 internal static class CodexLiveCaptureChecks
 {
-    public static void RunScope(IntPtr window)
+    public static string RunScope(IntPtr window)
     {
         var stages = new HashSet<string>(StringComparer.Ordinal);
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -18,6 +18,7 @@ internal static class CodexLiveCaptureChecks
             || stages.Contains("capture-enumerate-visible") || stages.Contains("capture-document-fallback"))
             throw new InvalidOperationException($"Live Codex capture did not stay on the scoped conversation path. ContextAvailable={!string.IsNullOrEmpty(snapshot.Context?.ViewKey)}; stages={string.Join(',', stages.Order())}");
         Console.WriteLine($"PASS: live Codex capture used a cached-only transcript tree in {watch.ElapsedMilliseconds} ms with no live parent/pattern/ancestor requests; blocks={snapshot.Blocks.Count}.");
+        return snapshot.Context.ViewKey;
     }
 
     // Explicit live fixture only: caller supplies a synthetic sentence shown

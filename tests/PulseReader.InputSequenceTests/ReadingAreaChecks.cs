@@ -45,7 +45,7 @@ internal static class ReadingAreaChecks
             "Password text escaped.");
         Require(adapter.Observe(Log(Text("large", new string('a', GenericFeedAdapter.MaximumCharacters + 1))), "log")
             .Context?.ViewKey == "", "Oversized capture was truncated into eligible speech.");
-        foreach (var process in new[] { "codex", "discord", "lm studio", "t3 code", "t3 code (beta)" })
+        foreach (var process in new[] { "codex", "chatgpt", "discord", "lm studio", "t3 code", "t3 code (beta)" })
             Require(!MonitoringCaptureRouter.CanUseGeneric(process, false), "Known application fell through to generic capture.");
         Require(!MonitoringCaptureRouter.CanUseGeneric("other", true), "Lost transcript widened a known session.");
 

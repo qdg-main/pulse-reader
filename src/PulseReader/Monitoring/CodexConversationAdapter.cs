@@ -11,5 +11,6 @@ internal sealed record CodexTextPart(CodexTextPartKind Kind, string Text, int Or
 
 internal sealed class CodexConversationAdapter() : StreamingConversationAssembler("codex-message")
 {
+    internal CodexDotTranscript Dot { get; } = new();
     public bool IsRecognized { get; set; }
 }

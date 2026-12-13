@@ -465,18 +465,21 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         }
         // Only a confirmed handoff in the same view can close an earlier
         // final. Redraws and view switches never authorize old content.
-        var handoff = snapshot.T3StartsContinuation
+        var newCodexTurn = snapshot.ResponseCycleKey.StartsWith("codex-message:", StringComparison.Ordinal)
+            && _changePolicy.StartsNewResponse(snapshot);
+        var handoff = (newCodexTurn && snapshot.CodexPreviousReplyConfirmed) || snapshot.T3StartsContinuation
             || (_t3ViewKey.Length > 0 && snapshot.T3HasNewPrompt && _changePolicy.StartsNewResponse(snapshot));
         if (handoff)
         {
             // Hand off a pending final before the new cycle clears settlement.
             var priorFinal = _changePolicy.ConfirmPendingFinal();
-            _diagnostics?.RecordAcceptedChanges("t3-handoff", priorFinal);
+            _diagnostics?.RecordAcceptedChanges(newCodexTurn ? "codex-handoff" : "t3-handoff", priorFinal);
             AppendChanges(priorFinal, ref lastChangeAt);
-            // Preserve a settled final or an unchanged reply still mounted
-            // above the new prompt. Unconfirmed drafts remain replaceable.
-            if (_completedResponsePublished || snapshot.T3PreviousReplyConfirmed) _playbackTurn++;
         }
+        // Settled finals own their queued speech even if Codex has already
+        // unmounted them. Unconfirmed drafts remain replaceable.
+        if ((handoff || newCodexTurn) && (_completedResponsePublished || snapshot.T3PreviousReplyConfirmed))
+            _playbackTurn++;
         _t3ResponseHistory.ObservePrompt(snapshot);
         var rawChanges = _tracker.Update(snapshot);
         ThinkingChanged?.Invoke(this, new(snapshot.Thinking, ContextVersion));

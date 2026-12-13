@@ -38,7 +38,8 @@ internal sealed record WindowTextSnapshot(
     bool T3HasNewPrompt = false,
     bool T3StartsContinuation = false,
     bool T3CapturePaused = false,
-    bool T3PreviousReplyConfirmed = false)
+    bool T3PreviousReplyConfirmed = false,
+    bool CodexPreviousReplyConfirmed = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
 

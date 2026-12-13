@@ -26,6 +26,7 @@ internal static class WindowMonitoringChecks
         DocumentMonitoringFallbackChecks.Run();
         MonitoringDocumentEditabilityChecks.Run();
         CodexCaptureScopeChecks.Run();
+        CodexDotChecks.Run();
         CachedCodexTranscriptChecks.Run();
         DiscordMonitoringChecks.Run();
         await LmStudioMonitoringChecks.RunAsync();

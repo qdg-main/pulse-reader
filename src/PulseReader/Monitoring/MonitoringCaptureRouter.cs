@@ -51,12 +51,12 @@ internal sealed class MonitoringCaptureRouter(
         }
 
         var transcript = WindowTextSnapshotReader.ReadScopedCodexSnapshot(
-            automation, source, fingerprints, diagnostics, _codex, capture);
+            automation, source, fingerprints, diagnostics, _codex, capture, includeDot: _process is "codex" or "chatgpt");
         if (transcript is not null) return transcript;
         if (!CanUseGeneric(_process, _codex.IsRecognized)) return WindowTextSnapshot.Unavailable;
         return _generic.Read(automation, source, capture);
     }
 
     internal static bool CanUseGeneric(string process, bool recognized) =>
-        !recognized && process is not ("codex" or "discord" or "lm studio" or "t3 code" or "t3 code (beta)");
+        !recognized && process is not ("codex" or "chatgpt" or "discord" or "lm studio" or "t3 code" or "t3 code (beta)");
 }

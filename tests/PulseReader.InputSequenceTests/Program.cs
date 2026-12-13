@@ -162,10 +162,13 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             PlaybackIslandChecks.Run();
             return;
         }
-        if (args is ["--t3-playback-check" or "--t3-return-check", var targetWindow, var corpusFile])
+        if (args is ["--t3-playback-check" or "--t3-return-check"
+            or "--codex-playback-check" or "--codex-return-check", var targetWindow, var corpusFile])
         {
-            await T3LiveCaptureChecks.CheckPlaybackAsync(new IntPtr(long.Parse(targetWindow)), corpusFile,
-                requireReturn: args[0] == "--t3-return-check");
+            await LivePlaybackChecks.CheckPlaybackAsync(new IntPtr(long.Parse(targetWindow)), corpusFile,
+                requireReturn: args[0] is "--t3-return-check" or "--codex-return-check",
+                inspect: args[0].StartsWith("--t3-", StringComparison.Ordinal)
+                    ? T3LiveCaptureChecks.Inspect : CodexLiveCaptureChecks.RunScope);
             return;
         }
         if (args.Length == 2 && args[0] == "--t3-scope-check")
@@ -354,6 +357,7 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         {
             CachedCodexTranscriptChecks.Run();
             CodexCaptureScopeChecks.Run();
+            CodexDotChecks.Run();
             MonitoringDocumentEditabilityChecks.Run();
             DocumentMonitoringFallbackChecks.Run();
             return;

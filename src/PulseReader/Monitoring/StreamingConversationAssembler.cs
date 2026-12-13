@@ -13,6 +13,8 @@ internal class StreamingConversationAssembler(string keyPrefix)
     private string _baseResponseCycleKey = "";
     private (string Group, string PrecedingFinal)? _assistantAnchor;
     private bool _usingAssistantAnchor;
+    private (string Cycle, string Hash)? _lastAnswer;
+    internal bool PreviousReplyConfirmed { get; private set; }
     private string _confirmedHandoffKey = "";
     private int _generation;
     public bool? IsResponseActive { get; set; } = false;
@@ -25,6 +27,7 @@ internal class StreamingConversationAssembler(string keyPrefix)
     {
         if (ViewKey == key) return;
         ViewKey = key;
+        _lastAnswer = null;
         ResponseCycleKey = "";
         _baseResponseCycleKey = "";
         _assistantAnchor = null;
@@ -44,6 +47,7 @@ internal class StreamingConversationAssembler(string keyPrefix)
         int generationRevision = 0)
     {
         CurrentTurnAccepted = false;
+        PreviousReplyConfirmed = false;
         var turns = new List<List<CodexTextPart>>();
         var userMessageKey = "";
         var hasAssistantParts = false;
@@ -132,6 +136,21 @@ internal class StreamingConversationAssembler(string keyPrefix)
         if (key.Length == 0) return [];
         if (_baseResponseCycleKey.Length > 0 && key != _baseResponseCycleKey && _seenTurns.Contains(key))
             return []; // A partial redraw or scroll must not move the current turn backwards.
+        // A second prompt can arrive before the final-answer quiet interval.
+        // Only close the prior answer early if its exact body is still mounted
+        // immediately above the new prompt, in the same conversation.
+        if (key != _baseResponseCycleKey && _lastAnswer is { } previous
+            && previous.Cycle == ResponseCycleKey && observedKeys.Count == turns.Count
+            && turns.Count >= 2 && observedKeys[^2] == _baseResponseCycleKey)
+        {
+            var prior = turns[^2];
+            var heading = prior.FindLastIndex(part => part.Kind == CodexTextPartKind.AssistantBoundary);
+            if (heading >= 0 && !prior[heading].IsWorkingBoundary)
+            {
+                var body = JoinContent(prior.Skip(heading + 1).Where(part => part.Kind == CodexTextPartKind.Content));
+                PreviousReplyConfirmed = fingerprinter.CreateTextHash(body) == previous.Hash;
+            }
+        }
         foreach (var observedKey in observedKeys) RememberTurn(observedKey);
         if (key != _baseResponseCycleKey) _generation = Math.Max(0, generationRevision);
         else if (generationRevision > _generation)
@@ -252,17 +271,9 @@ internal class StreamingConversationAssembler(string keyPrefix)
             var content = source.Where(part => part.Kind == CodexTextPartKind.Content
                 || (!answer && part.Kind == CodexTextPartKind.WorkingContent)).ToArray();
             if (content.Length == 0) return;
-            var paragraphs = new List<string>();
-            string? previousParagraph = null;
-            foreach (var part in content)
-            {
-                if (part.ParagraphKey.Length > 0 && part.ParagraphKey == previousParagraph)
-                    paragraphs[^1] = WindowTextChangePolicy.Join(paragraphs[^1], part.Text);
-                else paragraphs.Add(part.Text);
-                previousParagraph = part.ParagraphKey;
-            }
-            var text = string.Join('\n', paragraphs);
+            var text = JoinContent(content);
             var textHash = fingerprinter.CreateTextHash(text);
+            if (answer) _lastAnswer = (ResponseCycleKey, textHash);
             var completed = answer && (source.Any(part => part.Kind == CodexTextPartKind.FinalAnnouncement)
                 || (_completed.TryGetValue(blockKey, out var previousHash) && previousHash == textHash));
             if (completed) _completed[blockKey] = textHash;
@@ -270,6 +281,20 @@ internal class StreamingConversationAssembler(string keyPrefix)
                 GroupKey: blockKey, IsAggregate: true, IsCompletedAggregate: completed, IsFinalResponse: answer,
                 IsConfirmedFinalHandoff: confirmedHandoff));
         }
+    }
+
+    private static string JoinContent(IEnumerable<CodexTextPart> content)
+    {
+        var paragraphs = new List<string>();
+        string? previousParagraph = null;
+        foreach (var part in content)
+        {
+            if (part.ParagraphKey.Length > 0 && part.ParagraphKey == previousParagraph)
+                paragraphs[^1] = WindowTextChangePolicy.Join(paragraphs[^1], part.Text);
+            else paragraphs.Add(part.Text);
+            previousParagraph = part.ParagraphKey;
+        }
+        return string.Join('\n', paragraphs);
     }
 
     private void RememberTurn(string key)

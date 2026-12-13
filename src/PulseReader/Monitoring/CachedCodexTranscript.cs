@@ -102,7 +102,8 @@ internal static partial class WindowTextSnapshotReader
         capture.Stage("capture-assemble-conversation");
         var blocks = adapter.Assemble(parts, fingerprinter);
         return new(blocks, diagnostics, editable.Values.Select(values => fingerprinter.Create(string.Join(' ', values))).ToArray(),
-            adapter.ResponseCycleKey, new ConversationContext(resolved));
+            adapter.ResponseCycleKey, new ConversationContext(resolved),
+            CodexPreviousReplyConfirmed: adapter.PreviousReplyConfirmed);
 
         WindowTextSnapshot Unavailable()
         {

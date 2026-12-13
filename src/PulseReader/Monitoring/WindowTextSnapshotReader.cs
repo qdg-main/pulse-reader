@@ -173,7 +173,8 @@ internal static partial class WindowTextSnapshotReader
 
     internal static WindowTextSnapshot? ReadScopedCodexSnapshot(UIA.IUIAutomation automation,
         UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter,
-        bool includeDiagnostics, CodexConversationAdapter adapter, MonitoringCaptureContext capture)
+        bool includeDiagnostics, CodexConversationAdapter adapter, MonitoringCaptureContext capture,
+        bool includeDot = false)
     {
         var classes = automation.CreateOrCondition(
             automation.CreateOrCondition(
@@ -183,6 +184,10 @@ internal static partial class WindowTextSnapshotReader
                     CodexConversationView.TranscriptPrefix, UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring)),
             automation.CreatePropertyConditionEx(UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
                 "thread-scroll-container", UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring));
+        if (includeDot)
+            classes = automation.CreateOrCondition(classes, automation.CreatePropertyConditionEx(
+                UIA.UIA_PropertyIds.UIA_ClassNamePropertyId, "messages-scroll",
+                UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring));
         var overlays = automation.CreateOrCondition(
             automation.CreatePropertyCondition(UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, "dialog"),
             automation.CreatePropertyConditionEx(UIA.UIA_PropertyIds.UIA_AriaPropertiesPropertyId,
@@ -194,6 +199,11 @@ internal static partial class WindowTextSnapshotReader
         foreach (var property in new[] { UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
             UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, UIA.UIA_PropertyIds.UIA_AriaPropertiesPropertyId,
             UIA.UIA_PropertyIds.UIA_IsOffscreenPropertyId }) request.AddProperty(property);
+        if (includeDot)
+        {
+            request.AddProperty(UIA.UIA_PropertyIds.UIA_ScrollVerticallyScrollablePropertyId);
+            request.AddProperty(UIA.UIA_PropertyIds.UIA_ScrollVerticalScrollPercentPropertyId);
+        }
         // Discover only structural landmarks. In particular, do not read Name,
         // TextPattern, or editor values anywhere in a browser/sidebar panel.
         var elements = capture.Read("capture-codex-landmarks", () => source.FindAllBuildCache(
@@ -210,6 +220,17 @@ internal static partial class WindowTextSnapshotReader
         }
         return CodexCaptureScope.Read(landmarks, adapter, (transcript, key) =>
         {
+            if (includeDot && CodexDotTranscript.IsRoot(transcript.CachedClassName ?? ""))
+            {
+                var scrollable = MonitoringEditabilityPolicy.Boolean(transcript.GetCachedPropertyValue(
+                    UIA.UIA_PropertyIds.UIA_ScrollVerticallyScrollablePropertyId));
+                var position = transcript.GetCachedPropertyValue(
+                    UIA.UIA_PropertyIds.UIA_ScrollVerticalScrollPercentPropertyId);
+                if (!CodexDotTranscript.AtLiveEdge(scrollable, position))
+                    return adapter.Dot.Reset();
+                capture.Stage("capture-codex-dot");
+                return adapter.Dot.Read(CacheCodexTranscript(automation, transcript, key, capture), key);
+            }
             capture.Stage(CodexConversationView.IsTranscript(transcript.CachedClassName ?? "")
                 ? "capture-codex-selected-transcript" : "capture-codex-selected-scroll");
             var tree = CacheCodexTranscript(automation, transcript, key, capture);
