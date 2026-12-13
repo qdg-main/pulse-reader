@@ -539,11 +539,8 @@ internal static partial class WindowTextSnapshotReader
                 automation.CreateAndCondition(
                     automation.CreatePropertyCondition(UIA.UIA_PropertyIds.UIA_ControlTypePropertyId, UIA.UIA_ControlTypeIds.UIA_ButtonControlTypeId),
                     automation.CreatePropertyCondition(UIA.UIA_PropertyIds.UIA_IsOffscreenPropertyId, false)),
-                automation.CreateAndCondition(
-                    automation.CreatePropertyConditionEx(UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
-                        "size-token-button-composer", UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring),
-                    automation.CreatePropertyConditionEx(UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
-                        "bg-composer-primary", UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring))));
+                automation.CreatePropertyConditionEx(UIA.UIA_PropertyIds.UIA_ClassNamePropertyId,
+                    "size-token-button-composer", UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring)));
         bool? active = null;
         for (var index = 0; index < buttons.Length; index++)
         {
@@ -552,11 +549,11 @@ internal static partial class WindowTextSnapshotReader
             {
                 var button = buttons.GetElement(index);
                 var classes = button.CurrentClassName ?? "";
-                if (!ContainsCssClassToken(classes, "size-token-button-composer")
-                    || !ContainsCssClassToken(classes, "bg-composer-primary")) continue;
+                if (!ContainsCssClassToken(classes, "size-token-button-composer")) continue;
                 var name = button.CurrentName;
-                if (name == "Stop") return true;
-                if (name is "Start voice chat" or "Send" or "Send message" or "Submit") active = false;
+                var primary = ContainsCssClassToken(classes, "bg-composer-primary");
+                if (name == "Stop" && (primary || ContainsCssClassToken(classes, "bg-neutral-solid"))) return true;
+                if (primary && name is "Start voice chat" or "Send" or "Send message" or "Submit") active = false;
             }
             catch (Exception exception) when (IsElementException(exception)) { }
         }

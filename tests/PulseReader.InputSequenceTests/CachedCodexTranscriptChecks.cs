@@ -4,6 +4,7 @@ internal static class CachedCodexTranscriptChecks
 {
     internal static void Run()
     {
+        CheckSharedWorkingGroup();
         foreach (var settled in new[] { false, true })
             foreach (var changed in new[] { false, true }) CheckFollowUp(settled, changed);
         CheckAssistantOnlyTurn(updatedLayout: false);
@@ -272,6 +273,44 @@ internal static class CachedCodexTranscriptChecks
             Require(lateMarkerSpeech.SequenceEqual(sentences),
                 "A late completed-work control replayed the opening or lost the unread ending.");
         }
+    }
+
+    private static void CheckSharedWorkingGroup()
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var adapter = new CodexConversationAdapter { IsResponseActive = true };
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        WindowTextSnapshot Read(string body) => WindowTextSnapshotReader.ReadCachedCodexFrame(
+            new("view", 50026, "", "thread-scroll-container", "group", [
+                new("turn", 50026, "", "relative shrink-0", "group", [
+                    new("user", 50020, "You said:", "sr-only", "heading", []),
+                    new("prompt", 50026, "", "bg-user-message", "group", [
+                        new("question", 50020, "Check the totals.", "", "", [])]),
+                    new("heading", 50020, "ChatGPT said:", "sr-only", "heading", []),
+                    new("paragraph", 50026, "", "Paragraph-test", "group", [
+                        new("reply", 50020, body, "", "description", [])])])]), "view", fp, adapter);
+        const string revised = "I am checking the second batch.";
+        const string answer = "The totals match.";
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(Read(""), now);
+        var draft = Read("I am checking the first batch.");
+        Require(draft.Blocks is [{ IsFinalResponse: false }], "Codex progress became a final answer.");
+        session.ProcessSnapshot(draft, now, ref last);
+        session.ProcessSnapshot(Read(revised), now.AddSeconds(1), ref last);
+        session.ProcessSettled(now.AddSeconds(3.5), ref last);
+        Require(spoken.Count == 0, "An unstable update escaped before its correction settled.");
+        session.ProcessSettled(now.AddSeconds(5), ref last);
+        session.ProcessSnapshot(Read(revised), now.AddSeconds(6), ref last);
+        Require(spoken.SequenceEqual([revised]), "The corrected update was lost or repeated.");
+        adapter.IsResponseActive = false;
+        var final = Read(answer);
+        Require(final.Blocks is [{ IsFinalResponse: true }], "The idle answer remained a working update.");
+        session.ProcessSnapshot(final, now.AddSeconds(7), ref last);
+        session.ProcessSettled(now.AddSeconds(9), ref last);
+        Require(spoken.SequenceEqual([revised, answer]), "The final answer replayed the update.");
     }
 
     private static void CheckFollowUp(bool settled, bool changed)

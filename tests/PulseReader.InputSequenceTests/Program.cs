@@ -163,12 +163,15 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             return;
         }
         if (args is ["--t3-playback-check" or "--t3-return-check"
-            or "--codex-playback-check" or "--codex-return-check", var targetWindow, var corpusFile])
+            or "--codex-playback-check" or "--codex-return-check" or "--codex-dot-playback-check"
+            or "--codex-progress-check" or "--t3-progress-check", var targetWindow, var corpusFile])
         {
             await LivePlaybackChecks.CheckPlaybackAsync(new IntPtr(long.Parse(targetWindow)), corpusFile,
                 requireReturn: args[0] is "--t3-return-check" or "--codex-return-check",
                 inspect: args[0].StartsWith("--t3-", StringComparison.Ordinal)
-                    ? T3LiveCaptureChecks.Inspect : CodexLiveCaptureChecks.RunScope);
+                    ? T3LiveCaptureChecks.Inspect : CodexLiveCaptureChecks.RunScope,
+                dot: args[0] == "--codex-dot-playback-check",
+                progress: args[0] is "--codex-progress-check" or "--t3-progress-check");
             return;
         }
         if (args.Length == 2 && args[0] == "--t3-scope-check")

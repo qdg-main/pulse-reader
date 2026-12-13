@@ -93,6 +93,7 @@ internal static class T3MonitoringChecks
         CheckScrollingPreservesFinalPlayback();
         CheckImagePreviewPreservesFinalPlayback();
         CheckFreshVerbatimRecap();
+        CheckRevisedProgress();
         await CheckQueuedRepliesAsync(early: true);
         await CheckQueuedRepliesAsync(early: false);
         await CheckQueuedRepliesAsync(early: true, continuousGeneration: true);
@@ -101,6 +102,25 @@ internal static class T3MonitoringChecks
 
         WindowTextSnapshot Read(string key, bool generating, params CachedCodexTranscriptNode[] nodes)
             => adapter.ReadFrame(Root(key, nodes), key, atLiveEdge: true, generating, fingerprint);
+    }
+
+    private static void CheckRevisedProgress()
+    {
+        using var fixture = new T3PlaybackFixture();
+        var prompt = User("prompt", "Check the library inventory.");
+        const string opening = "The deliveries arrived on schedule.";
+        const string revised = "I am checking the second inventory report.";
+        const string final = "The library received the correct number of notebooks.";
+        fixture.Attach(false, prompt);
+        fixture.Feed(true, prompt, Assistant("work", Text(opening + " I am checking the first inventory")));
+        var work = Assistant("work", Text(opening + " " + revised));
+        fixture.FeedAfter(TimeSpan.FromMilliseconds(300), true, prompt, work);
+        fixture.Feed(true, prompt, work);
+        var answer = Assistant("answer", Text(final));
+        fixture.Feed(false, prompt, work, answer);
+        fixture.Feed(false, prompt, work, answer);
+        if (!fixture.Spoken.SequenceEqual([opening, revised, final]))
+            throw new InvalidOperationException("T3 repeated or lost a revised progress sentence: " + string.Join(" | ", fixture.Spoken));
     }
 
     private static async Task CheckCrossTurnRevisionAsync()

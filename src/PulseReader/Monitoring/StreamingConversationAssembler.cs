@@ -165,12 +165,14 @@ internal class StreamingConversationAssembler(string keyPrefix)
         ResponseCycleKey = key;
         _usingAssistantAnchor = false;
         if (activeStatus is not null && latest!.Contains(activeStatus)) _assistantAnchor = activeAnchor;
-        // The composer can still look busy while Codex streams an answer.
-        // Its heading is a direct child of the scoped response container;
-        // working headings are nested. The history toggle may not be mounted.
+        // A dedicated answer container can appear before the composer goes
+        // idle. In the combined prompt/reply layout a working update also has
+        // a direct heading. Wait for collapsed history or an idle composer.
         var latestHeading = latest!.FindLastIndex(part => part.Kind == CodexTextPartKind.AssistantBoundary);
+        var sharedGroup = latestHeading >= 0 && IsResponseActive is true && latest.Any(part =>
+            part.Kind == CodexTextPartKind.UserBoundary && part.AssistantGroupKey == latest[latestHeading].AssistantGroupKey);
         var hasStructuralFinal = latestHeading >= 0
-            && (latest[latestHeading].IsDirectAnswerHeading
+            && ((latest[latestHeading].IsDirectAnswerHeading && !sharedGroup)
                 || (latestHeading > 0 && latest[latestHeading - 1].Kind == CodexTextPartKind.CollapsedAssistantHistory
                     && IsFinalHeading(latest[latestHeading], latest[latestHeading - 1].AssistantGroupKey)))
             && !latest.Skip(latestHeading + 1).Any(part => part.Kind == CodexTextPartKind.WorkingContent);
