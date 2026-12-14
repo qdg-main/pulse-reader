@@ -48,12 +48,19 @@ internal sealed class WindowTextChangePolicy
         _genericFeed = snapshot.IsGenericFeed;
         var coalesced = CoalesceContentGroups(CoalesceSiblingFragments(changes));
         var withoutEcho = _echoFilter.Filter(snapshot, coalesced, now);
+        if (_genericFeed)
+        {
+            // Submitting a post must not reset another speaker's pending
+            // message. The adapter already validated all row identities.
+            return _volatileFilter.Filter(withoutEcho, snapshot.Blocks.Select(block => block.Key)
+                .ToHashSet(StringComparer.Ordinal), now, snapshot.Blocks.LastOrDefault()?.Key);
+        }
         var suppressedEchoChanges = coalesced.Except(withoutEcho).ToArray();
         // In a recognized conversation the turn identity is authoritative.
         // Editable nodes can disappear/reappear during layout changes, after
         // the actual submission. Treating that as another turn loses a final
-        // response waiting in the settlement gate. Generic streams retain the
-        // editable-submission heuristic and echo suppression still runs above.
+        // response waiting in the settlement gate. Unkeyed streams retain
+        // the editable-submission heuristic.
         ResponseCycleStarted = snapshot.ResponseCycleKey.Length == 0 && _echoFilter.SubmissionDetected;
         if (StartsNewResponse(snapshot))
         {
@@ -88,11 +95,7 @@ internal sealed class WindowTextChangePolicy
             withoutEcho
                 .Where(change => !string.IsNullOrEmpty(change.Key))
                 .Select(change => change.Key));
-        var withoutVolatile = _volatileFilter.Filter(withoutEcho, currentKeys, now,
-            _genericFeed ? snapshot.Blocks.LastOrDefault()?.Key : null);
-        // A generic feed has already validated each row's identity and
-        // extracted only appended text. Never consolidate across posts.
-        if (_genericFeed) return withoutVolatile;
+        var withoutVolatile = _volatileFilter.Filter(withoutEcho, currentKeys, now);
         var withoutProvisional = _provisionalFilter.Filter(withoutVolatile, now);
         var withoutAggregateDuplicates = RemoveAggregateStatusDuplicates(
             withoutProvisional,

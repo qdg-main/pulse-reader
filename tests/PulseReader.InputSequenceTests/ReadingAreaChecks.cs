@@ -62,6 +62,7 @@ internal static class ReadingAreaChecks
         CheckRollingFeed();
         CheckStructuredChat();
         await CheckIndependentPostsAsync();
+        CheckIncomingPostDuringSubmission();
         CheckLongRunningFeed();
         CheckTurnBoundary();
 
@@ -338,6 +339,25 @@ internal static class ReadingAreaChecks
         Require(separate.Count == 2 && echo.Filter(frame,
             [new("These are separate posts.", true, true, "i")], now).Count == 0,
             "Echo filtering combined separate posts or read the user's own submission.");
+    }
+
+    private static void CheckIncomingPostDuringSubmission()
+    {
+        using var fp = new WindowTextFingerprinter();
+        var now = DateTimeOffset.UtcNow;
+        var policy = new WindowTextChangePolicy(fp);
+        var incoming = new WindowTextBlock("theirs", "See you", "theirs");
+        var mine = new WindowTextBlock("mine", "My outgoing reply.", "mine");
+        var view = new ConversationContext("generic:log:chat");
+        policy.EstablishBaseline(new([], Context: view), now);
+        Require(policy.Process(new([incoming], Context: view),
+            [new(incoming.Text, true, true, incoming.Key, incoming.ContainerKey)], now).Count == 0,
+            "Short incoming post did not wait for settlement.");
+        policy.ObserveEditableFingerprints([fp.Create(mine.Text)], now);
+        var accepted = policy.Process(new([incoming, mine], Context: view),
+            [new(mine.Text, true, true, mine.Key, mine.ContainerKey)], now.AddMilliseconds(100));
+        Require(accepted is [{ Text: "See you" }] && policy.TakeSettled(now.AddSeconds(3)).Count == 0,
+            "Submitting a reply dropped a pending incoming post or spoke the outgoing message.");
     }
 
     private static void CheckLongRunningFeed()
