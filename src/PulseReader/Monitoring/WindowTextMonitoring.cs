@@ -21,6 +21,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
     private readonly MonitoringCaptureRouter _router = new();
     private readonly DiscordMessageTracker _discordMessages = new();
     private bool _isDiscreteFeed;
+    private bool _isGenericFeed;
     private readonly AutoResetEvent _changeSignal = new(false);
     private readonly CancellationTokenSource _cancellation = new();
     private readonly TaskCompletionSource<WindowMonitoringStartResult> _started =
@@ -671,6 +672,8 @@ internal sealed class WindowTextMonitoringSession : IDisposable
 
         foreach (var change in changes)
         {
+            if (_isGenericFeed && change.IsNewBlock && _accumulator.HasPendingText)
+                Publish(_accumulator.TakeCompletedUnits(flushIncomplete: true));
             if (_completedResponsePublished
                 && (!ConversationMessageKey.IsKnown(change.Key)
                     || change.GroupKey != _completedResponseGroupKey)) continue;
@@ -814,6 +817,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         foreach (var block in snapshot.Blocks.Where(block => block.IsFinalResponse && block.Key.EndsWith(":answer", StringComparison.Ordinal)))
             _t3ResponseHistory.Remember(block.Key[..^7], block.Text, [], _fingerprinter);
         _isDiscreteFeed = snapshot.IsDiscreteFeed;
+        _isGenericFeed = snapshot.IsGenericFeed;
         _discordMessages.EstablishBaseline(snapshot, now);
         _tracker.EstablishBaseline(snapshot);
         _changePolicy.EstablishBaseline(snapshot, now);

@@ -11,20 +11,32 @@ internal sealed class VolatileTextChangeFilter
     public IReadOnlyList<WindowTextChange> Filter(
         IReadOnlyList<WindowTextChange> changes,
         IReadOnlySet<string> currentKeys,
-        DateTimeOffset now)
+        DateTimeOffset now, string? feedTail = null)
     {
         Prune(now);
+        var ready = new List<WindowTextChange>();
         foreach (var pair in _states.ToArray())
         {
             if (!pair.Value.Volatile && !currentKeys.Contains(pair.Key))
             {
                 _states.Remove(pair.Key);
             }
+            else if (feedTail is not null && pair.Key != feedTail && pair.Value.Pending is { } earlier)
+            {
+                // A following row closes the previous short message. Release
+                // it first so a longer arrival cannot overtake it.
+                ready.Add(earlier);
+                _states.Remove(pair.Key);
+            }
         }
 
-        var ready = new List<WindowTextChange>();
         foreach (var change in changes)
         {
+            if (feedTail is not null && change.Key != feedTail)
+            {
+                ready.Add(change);
+                continue;
+            }
             // Recognized conversation adapters supply stable, semantic message
             // identities. Their append-only token fragments are not volatile
             // status labels; waiting for quiet here starves continuous streams.

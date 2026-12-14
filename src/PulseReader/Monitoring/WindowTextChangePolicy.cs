@@ -86,7 +86,8 @@ internal sealed class WindowTextChangePolicy
             withoutEcho
                 .Where(change => !string.IsNullOrEmpty(change.Key))
                 .Select(change => change.Key));
-        var withoutVolatile = _volatileFilter.Filter(withoutEcho, currentKeys, now);
+        var withoutVolatile = _volatileFilter.Filter(withoutEcho, currentKeys, now,
+            snapshot.IsGenericFeed ? snapshot.Blocks.LastOrDefault()?.Key : null);
         var withoutProvisional = _provisionalFilter.Filter(withoutVolatile, now);
         var withoutAggregateDuplicates = RemoveAggregateStatusDuplicates(
             withoutProvisional,

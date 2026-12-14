@@ -19,15 +19,15 @@ internal sealed class GenericFeedAdapter
     {
         var candidate = Locate();
         if (candidate is null) return Suspend();
-        var (element, key, kind) = candidate.Value;
+        var (element, key, kind, atEnd) = candidate.Value;
         var tree = WindowTextSnapshotReader.CacheCodexTranscript(automation, element, key, capture);
         // A modal, another pane or a changed route can appear during a provider call.
         var confirmed = Locate();
         if (confirmed is null || confirmed.Value.Key != key || confirmed.Value.Kind != kind
             || tree.Key != key) return Suspend();
-        return Observe(tree, kind);
+        return Observe(tree, kind, atEnd && confirmed.Value.AtEnd);
 
-        (UIA.IUIAutomationElement Element, string Key, string Kind)? Locate()
+        (UIA.IUIAutomationElement Element, string Key, string Kind, bool AtEnd)? Locate()
         {
             UIA.IUIAutomationCondition Role(string role) =>
                 automation.CreatePropertyCondition(UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, role);
@@ -52,23 +52,38 @@ internal sealed class GenericFeedAdapter
             var kind = role is "log" or "feed" ? role : "messages";
             if (kind == "messages" && (item.CurrentControlType != 50008
                 || item.CurrentName is not ("Chat messages" or "Conversation messages"))) return null;
-            if (item.GetCurrentPattern(UIA.UIA_PatternIds.UIA_ScrollPatternId)
-                    is UIA.IUIAutomationScrollPattern scroll && scroll.CurrentVerticallyScrollable != 0
-                && !(scroll.CurrentVerticalScrollPercent >= 99.9)) return null;
             var runtime = item.GetRuntimeId();
             if (runtime is not { Length: > 0 }) return null;
             var walker = automation.RawViewWalker;
             var current = item;
             var documents = 0;
+            var namedChat = kind == "messages";
+            var atEnd = false;
             for (var depth = 0; depth < 32 && current is not null; depth++)
             {
                 capture.Check();
                 if (automation.CompareElements(current, source) != 0)
-                    return (item, string.Join('.', runtime), kind);
+                    return (item, string.Join('.', runtime), kind, atEnd);
+                var currentRole = current.CurrentAriaRole ?? "";
+                var type = current.CurrentControlType;
+                // Only a conversation label on the feed or its enclosing
+                // group can authorize crossing a side-panel boundary. Never
+                // use window titles, sibling controls or individual messages.
+                if (!namedChat && documents == 0 && (depth == 0 || currentRole is "group" or "region" or "complementary"))
+                    namedChat = IsConversationLabel(current.CurrentName);
                 if (current.CurrentIsOffscreen != 0 || current.CurrentIsPassword != 0
-                    || Excluded(current.CurrentControlType, current.CurrentAriaRole ?? "", current.CurrentClassName ?? "")
+                    || Excluded(type, currentRole, current.CurrentClassName ?? "", namedChat)
                     || IsModal(current.CurrentAriaProperties)) return null;
-                if (current.CurrentControlType == 50030 && ++documents > 1) return null;
+                if (type == 50030 && ++documents > 1) return null;
+                // A log often delegates scrolling to its enclosing viewport.
+                // Do not mistake the page's own scrollbar for the chat's.
+                if (!atEnd && documents == 0 && (depth == 0 || currentRole is "group" or "region")
+                    && current.GetCurrentPattern(UIA.UIA_PatternIds.UIA_ScrollPatternId)
+                        is UIA.IUIAutomationScrollPattern scroll && scroll.CurrentVerticallyScrollable != 0)
+                {
+                    if (scroll.CurrentVerticalScrollPercent is not (>= 99.9 and <= 100)) return null;
+                    atEnd = true;
+                }
                 current = walker.GetParentElement(current);
             }
             return null;
@@ -78,16 +93,20 @@ internal sealed class GenericFeedAdapter
     private static bool IsModal(string? properties) =>
         properties?.Contains("modal=true", StringComparison.OrdinalIgnoreCase) == true;
 
-    private static bool Excluded(int type, string role, string classes) =>
+    internal static bool IsConversationLabel(string? name) =>
+        string.Equals(name, "Chat messages", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "Conversation messages", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool Excluded(int type, string role, string classes, bool namedChat = false) =>
         type is 50000 or 50004 or 50021 or 50017
-        || role is "status" or "alert" or "complementary" or "banner" or "contentinfo"
+        || role is "status" or "alert" or "banner" or "contentinfo"
             or "dialog" or "alertdialog" or "textbox" or "search" or "searchbox" or "progressbar"
             or "menu" or "menubar" or "tooltip" or "time" or "button" or "heading"
         || WindowTextSnapshotReader.IsInteractiveChromeElement(type)
         || WindowTextSnapshotReader.IsAccessibilityOnlyClass(classes)
         || WindowTextSnapshotReader.IsNavigationRole(role)
         || WindowTextSnapshotReader.IsAuxiliaryClassName(classes)
-        || classes.Contains("sidebar", StringComparison.OrdinalIgnoreCase)
+        || !namedChat && (role == "complementary" || classes.Contains("sidebar", StringComparison.OrdinalIgnoreCase))
         || classes.Contains("notification", StringComparison.OrdinalIgnoreCase);
 
     private static bool UnsafeNode(CachedCodexTranscriptNode node) =>
@@ -104,7 +123,7 @@ internal sealed class GenericFeedAdapter
         return WindowTextSnapshot.Unavailable;
     }
 
-    internal WindowTextSnapshot Observe(CachedCodexTranscriptNode root, string kind)
+    internal WindowTextSnapshot Observe(CachedCodexTranscriptNode root, string kind, bool atEnd = false)
     {
         if (kind is not ("log" or "feed" or "messages") || UnsafeNode(root) || root.Key.Length == 0
             || kind != "messages" && root.Role != kind || kind == "messages" && root.Type != 50008)
@@ -128,21 +147,27 @@ internal sealed class GenericFeedAdapter
                 _hidden.Add(node.Key);
                 return;
             }
+            // Revealing controls or decorative images cannot add speech.
+            if (UnsafeNode(node) || node.Type is 50006 or 50030) return;
             // Only a silent baseline can consume the remembered key. During
             // a redraw the row may disappear again before that baseline.
             if (_previous is null) _hidden.Remove(node.Key);
             else revealed |= _hidden.Contains(node.Key);
-            if (UnsafeNode(node) || node.Type == 50030) return;
             foreach (var child in node.Children) TrackVisibility(child);
         }
         var characters = 0;
         foreach (var row in root.Children)
         {
+            revealed = false;
             TrackVisibility(row);
             if (row.Hidden || kind == "feed" && row.Role != "article"
                 || kind == "messages" && row.Type != 50007) continue;
             var text = Body(row);
             if (text.Length == 0) continue;
+            // Controls and clipped decorations can reappear without adding
+            // speech. Only newly exposed prose needs a silent baseline.
+            if (revealed && _previous?.Blocks.Any(b => b.Key == row.Key && b.Text == text) != true)
+                return Suspend();
             characters += text.Length;
             if (blocks.Count >= MaximumBlocks || characters > MaximumCharacters
                 || row.Key.Length == 0 || row.Key.Contains(":cached:", StringComparison.Ordinal)
@@ -156,18 +181,42 @@ internal sealed class GenericFeedAdapter
         var previous = _previous;
         if (_hidden.Count > MaximumHistoryKeys) return Suspend();
         if (previous?.Context?.ViewKey != view) return _previous = snapshot;
-        if (revealed) return Suspend();
-
-        // Generic providers have no authoritative message IDs or live-edge marker.
-        // Require continuity. History loads, clipping, rewrites and remounts need
-        // a fresh silent baseline, even when they reuse the same container.
         var before = previous.Blocks;
-        if (blocks.Count < before.Count || before.Count == 0 && blocks.Count > 1) return Suspend();
-        for (var i = 0; i < before.Count; i++)
+        if (before.Count == 0)
         {
-            if (before[i].Key != blocks[i].Key) return Suspend();
-            if (before[i].Text == blocks[i].Text) continue;
-            if (i != before.Count - 1 || !blocks[i].Text.StartsWith(before[i].Text, StringComparison.Ordinal))
+            if (blocks.Count > 1) return Suspend();
+            return _previous = snapshot;
+        }
+        if (blocks.Count == 0) return Suspend();
+        var drop = 0;
+        while (drop < before.Count && before[drop].Key != blocks[0].Key) drop++;
+        var overlap = before.Count - drop;
+        if (drop > 0)
+        {
+            // A forward roll must retain the suffix of the old window. Some
+            // providers remove the head a frame before appending the tail.
+            if (!atEnd || overlap < 2) return Suspend();
+            for (var i = 0; i < drop; i++)
+            {
+                if (keys.Contains(before[i].Key)) return Suspend();
+                _hidden.Add(before[i].Key);
+            }
+        }
+        if (blocks.Count < overlap) return Suspend();
+        for (var i = 0; i < overlap; i++)
+        {
+            var old = before[drop + i];
+            if (old.Key != blocks[i].Key) return Suspend();
+            if (old.Text == blocks[i].Text) continue;
+            // The top line can be partially clipped. Retain its known text
+            // without emitting a change if two other rows still anchor it.
+            if (atEnd && i == 0 && overlap >= 3 && old.Text.EndsWith(blocks[i].Text, StringComparison.Ordinal))
+            {
+                blocks[i] = old with { Order = 0 };
+                continue;
+            }
+            // Only a stationary window may extend its last sentence.
+            if (drop != 0 || i != overlap - 1 || !blocks[i].Text.StartsWith(old.Text, StringComparison.Ordinal))
                 return Suspend();
         }
         return _previous = snapshot;

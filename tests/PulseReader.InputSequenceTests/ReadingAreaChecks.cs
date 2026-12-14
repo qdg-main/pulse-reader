@@ -59,6 +59,7 @@ internal static class ReadingAreaChecks
         Require(collapsed.Observe(Log(wrapper with { Children = [first, second] }), "log").Context?.ViewKey == "",
             "Expanding hidden text in an old row was treated as streamed prose.");
         CheckReturningHistory();
+        CheckRollingFeed();
         CheckTurnBoundary();
 
         var oversized = new WindowTextAccumulator();
@@ -147,6 +148,94 @@ internal static class ReadingAreaChecks
         nested.Observe(changed, "log");
         Require(nested.Observe(changed with { Children = [first, old] }, "log").Blocks.Count == 2,
             "History from another conversation suppressed a new post.");
+    }
+
+    private static void CheckRollingFeed()
+    {
+        Require(GenericFeedAdapter.IsConversationLabel("Chat messages")
+            && GenericFeedAdapter.IsConversationLabel("Conversation messages")
+            && !GenericFeedAdapter.IsConversationLabel("Chat notifications")
+            && !GenericFeedAdapter.IsConversationLabel("Activity feed"), "Ambiguous chat label policy.");
+        Require(!GenericFeedAdapter.Excluded(50026, "complementary", "sidebar", namedChat: true)
+            && GenericFeedAdapter.Excluded(50026, "complementary", "")
+            && GenericFeedAdapter.Excluded(50026, "group", "sidebar")
+            && GenericFeedAdapter.Excluded(50026, "complementary", "notification", namedChat: true)
+            && GenericFeedAdapter.Excluded(50000, "button", "", namedChat: true)
+            && GenericFeedAdapter.Excluded(50026, "navigation", "", namedChat: true),
+            "Only a clearly identified conversation may cross a side panel.");
+
+        static CachedCodexTranscriptNode Line(string key) => new(key, 50020, key + " sentence.", "", "description", []);
+        static CachedCodexTranscriptNode Log(params CachedCodexTranscriptNode[] rows) =>
+            new("chat", 50026, "", "", "log", rows);
+        var a = Line("Alpha");
+        var b = Line("Bravo");
+        var c = Line("Charlie");
+        var d = Line("Delta");
+        var e = Line("Echo");
+        var f = Line("Foxtrot");
+        var reader = new GenericFeedAdapter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(reader.Observe(Log(a, b, c), "log", true), now);
+        void Feed(params CachedCodexTranscriptNode[] rows)
+        {
+            now = now.AddSeconds(2);
+            session.ProcessSnapshot(reader.Observe(Log(rows), "log", true), now, ref last);
+            session.ProcessSettled(now.AddSeconds(1), ref last);
+        }
+        Feed(a with { Hidden = true }, b, c, d, e);
+        Feed(d, e);
+        Require(!session.IsContextSuspended, "A forward roll paused before the new tail arrived.");
+        Feed(d, e, f);
+        Feed(d, e, f);
+        Require(spoken.SequenceEqual([d.Text, e.Text, f.Text]) && !session.IsContextSuspended,
+            "Rolling the viewport lost or replayed messages.");
+        Feed(e, f, b);
+        Require(session.IsContextSuspended && spoken.Count == 3, "A removed row returned as a new post.");
+
+        void Reject(bool atEnd, params CachedCodexTranscriptNode[] rows)
+        {
+            var candidate = new GenericFeedAdapter();
+            candidate.Observe(Log(a, b, c), "log", true);
+            Require(candidate.Observe(Log(rows), "log", atEnd).Context?.ViewKey == "",
+                "An uncertain shift was accepted as an append.");
+        }
+        Reject(false, b, c, d);
+        Reject(true, c, d, e);
+        Reject(true, a, b);
+        Reject(true, b, c, a);
+        Reject(true, b, c with { Text = "A different message." }, d);
+        Reject(true, b, c with { Key = "recreated" }, d);
+        Reject(true, d, a, b, c);
+
+        var clipped = new GenericFeedAdapter();
+        var original = a with { Text = "Opening words. " + a.Text };
+        clipped.Observe(Log(original, b, c, d), "log", true);
+        var shifted = clipped.Observe(Log(a, b, c, d, e), "log", true);
+        Require(shifted.Blocks.Count == 5 && shifted.Blocks[0].Text == original.Text,
+            "Clipping the top row changed its already captured text.");
+        var controls = new GenericFeedAdapter();
+        var button = new CachedCodexTranscriptNode("button", 50000, "", "", "button", [Line("Ignore")]);
+        controls.Observe(Log(a, b, c, button with { Hidden = true }), "log", true);
+        Require(controls.Observe(Log(a, b, c, button, d), "log", true).Blocks.Count == 4,
+            "Revealing an action disrupted the chat.");
+
+        var rolling = new GenericFeedAdapter();
+        using var fastSession = new WindowTextMonitoringSession(new IntPtr(1));
+        var fast = new List<string>();
+        fastSession.TextAvailable += (_, item) => fast.Add(item.Text);
+        fastSession.EstablishBaseline(rolling.Observe(Log(a, b, c), "log", true), now);
+        var shortPost = d with { Text = "Good morning" };
+        var similar = e with { Text = a.Text + " Extra words." };
+        fastSession.ProcessSnapshot(rolling.Observe(Log(a, b, c, shortPost), "log", true), now, ref last);
+        fastSession.ProcessSnapshot(rolling.Observe(Log(b, c, shortPost, similar, f), "log", true),
+            now.AddMilliseconds(100), ref last);
+        fastSession.ProcessSettled(now.AddSeconds(4), ref last);
+        Require(fast.SequenceEqual([shortPost.Text, a.Text, "Extra words.", f.Text]),
+            "A short message was delayed or a new post lost its opening when a similar row scrolled away.");
     }
 
     private static void CheckTurnBoundary()

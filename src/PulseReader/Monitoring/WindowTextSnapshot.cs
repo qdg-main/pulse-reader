@@ -41,6 +41,7 @@ internal sealed record WindowTextSnapshot(
     bool PreviousReplyConfirmed = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
+    internal bool IsGenericFeed => Context?.ViewKey.StartsWith("generic:", StringComparison.Ordinal) == true;
 
     public IReadOnlyList<WindowTextDiagnosticObservation> DiagnosticObservations { get; } =
         Observations ?? Array.Empty<WindowTextDiagnosticObservation>();

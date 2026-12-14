@@ -67,9 +67,14 @@ internal sealed class WindowTextDeltaTracker
             AddStableElementChange(previous, current, currentIndex, changes);
         }
 
-        MatchRecreatedBlocks(snapshot, previousMatched, currentMatched, exactOnly: true, changes);
-        MatchRecreatedBlocks(snapshot, previousMatched, currentMatched, exactOnly: false, changes);
-        MatchExpandedAggregates(snapshot, previousMatched, currentMatched);
+        // Generic feeds have already proved row continuity. Matching new
+        // arrivals to similar text that scrolled away can erase their opening.
+        if (!snapshot.IsGenericFeed)
+        {
+            MatchRecreatedBlocks(snapshot, previousMatched, currentMatched, exactOnly: true, changes);
+            MatchRecreatedBlocks(snapshot, previousMatched, currentMatched, exactOnly: false, changes);
+            MatchExpandedAggregates(snapshot, previousMatched, currentMatched);
+        }
 
         for (var index = 0; index < snapshot.Blocks.Count; index++)
         {
