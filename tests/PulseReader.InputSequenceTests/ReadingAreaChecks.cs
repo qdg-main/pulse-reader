@@ -60,6 +60,7 @@ internal static class ReadingAreaChecks
             "Expanding hidden text in an old row was treated as streamed prose.");
         CheckReturningHistory();
         CheckRollingFeed();
+        CheckStructuredChat();
         CheckTurnBoundary();
 
         var oversized = new WindowTextAccumulator();
@@ -148,6 +149,54 @@ internal static class ReadingAreaChecks
         nested.Observe(changed, "log");
         Require(nested.Observe(changed with { Children = [first, old] }, "log").Blocks.Count == 2,
             "History from another conversation suppressed a new post.");
+    }
+
+    private static void CheckStructuredChat()
+    {
+        static CachedCodexTranscriptNode Text(string key) => new(key, 50020, key, "", "description", []);
+        static CachedCodexTranscriptNode Group(string key, params CachedCodexTranscriptNode[] children) =>
+            new(key, 50026, "", "", "group", children);
+        static CachedCodexTranscriptNode Field(string key, string id) =>
+            Group(key, Text(key + " text")) with { AutomationId = id };
+        static CachedCodexTranscriptNode Row(string key) => Group(key,
+            Group(key + " header", Field(key + " author", "author-name"), Text("Badge")),
+            Text("Price"), Field(key, "message") with { Key = key + " body" },
+            Group("actions", Text("Like")) with { Role = "button" });
+        static CachedCodexTranscriptNode View(params CachedCodexTranscriptNode[] rows) =>
+            Group("viewport", Group("pin", Text("Pinned promotion")), Group("offset", Group("list", rows)));
+
+        var a = Row("First");
+        var b = Row("Second");
+        var c = Row("Third");
+        var d = Row("Fourth");
+        var reader = new GenericFeedAdapter();
+        WindowTextSnapshot Read(CachedCodexTranscriptNode root) => reader.Observe(root, "structured", true, "chat");
+        Require(!reader.Observe(View(a, b), "structured", true).IsGenericFeed
+            && !reader.Observe(View(a, b), "structured", false, "chat").IsGenericFeed,
+            "A structured group bypassed the chat or bottom check.");
+        var missingAuthor = Group("anonymous", Field("promotion", "message"));
+        var draft = Row("draft") with { ValueAvailable = true, ValueReadOnly = false };
+        var duplicate = c with { Children = [.. c.Children, Field("another", "message")] };
+        Require(!Read(View(a, missingAuthor, draft, duplicate)).IsGenericFeed
+            && !Read(Group("split", View(a, b), View(c, d))).IsGenericFeed
+            && !Read(View(a, b) with { Role = "dialog" }).IsGenericFeed,
+            "An unconfirmed or competing structured feed was accepted.");
+        var first = Read(View(a, b, missingAuthor, draft, duplicate));
+        Require(first.Blocks.Select(x => x.Text).SequenceEqual(["First text", "Second text"]),
+            "Metadata, an input or a malformed row leaked into a structured message.");
+        Require(!Read(View(a, b, c)).IsGenericFeed, "A previously incomplete row was announced as new.");
+        Read(View(a, b, c, d with { Hidden = true }));
+        Require(!Read(View(a, b, c, d)).IsGenericFeed, "Hidden history resurfaced as a new message.");
+        Read(View(a, b, c));
+        var arrival = Row("Arrival");
+        Require(Read(View(a, b, c, arrival with { Hidden = true })).Blocks.Count == 3
+            && Read(View(b, c, arrival)).Blocks.Select(x => x.Text)
+                .SequenceEqual(["Second text", "Third text", "Arrival text"]),
+            "A newly mounted row was spoken early or lost while scrolling.");
+        Require(!GenericFeedAdapter.Excluded(50026, "main", "host hide-skeleton", true)
+            && GenericFeedAdapter.Excluded(50026, "main", "hide-skeleton loading-skeleton", true)
+            && GenericFeedAdapter.Excluded(50026, "group", "hide-skeleton", true),
+            "The chat host loading state affected actual placeholder filtering.");
     }
 
     private static void CheckRollingFeed()
