@@ -1,20 +1,13 @@
 # Update Pulse Reader
 
-This guide describes the updater implemented for Pulse Reader 1.0.0. Candidate 29 passed
-the full test suite, all four built-package catalog checks and disposable Windows
-checks of the self-contained copied helper, per-user installer handoff/failure
-relaunch and retained portable recovery. Candidate 31 also passed isolated
-portable and per-user updater UI flows through the production application
-context, with controlled HTTP responses and real helper replacement/relaunch.
-The [30 October follow-up](updater-qualification-20261030.md) passed live
-framework-dependent portable/per-user updates, shipping startup, an actual
-Cancel update click and self-contained all-users UAC cancellation/approval with
-a different administrator. One approval attempt failed in Windows' consent
-process before a successful retry. Published asset delivery and broader
-platform/DPI/physical power-loss coverage remain limited. No public release has
-been approved.
-See [release preparation](releasing.md) for the
-evidence and remaining gates.
+Use the tray menu to check for and install updates in an installed or portable
+copy of Pulse Reader. Local development builds lack the package inventory
+required by the updater. For manual downloads, see the
+[latest Windows release](https://github.com/qdg-main/pulse-reader/releases/latest).
+
+For package test results and coverage limits, see the
+[updater qualification record](updater-qualification-20261030.md) and
+[release preparation guide](releasing.md).
 
 ## Check for a newer version
 
@@ -153,8 +146,8 @@ A private source repository can be used for development, but its private
 releases cannot supply this updater. A private repository or an unpublished
 release may return HTTP 404; that response does not prove public update delivery
 works. No GitHub token is shipped in the application. See the
-[ownership and launch handoff](releasing.md#repository-ownership-and-launch-handoff)
-before publishing the first release.
+[release repository and package checks](releasing.md#release-repository-and-package-checks)
+before publishing an update.
 
 Every selected asset needs a GitHub `sha256:` digest. Package bytes must match
 the declared length and SHA-256. The selected package and manifest must also

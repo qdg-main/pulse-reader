@@ -155,20 +155,34 @@ moving the client to another process cannot guarantee an unresponsive provider
 will leave its own UI responsive. The startup deadline and capture gate contain
 Pulse Reader's retries, not the duration of a native call already in progress.
 
-Ancestor classification fetches type, class, role, automation ID, password,
-visibility and ARIA properties in one element-scoped cache request, then applies
-the existing filters to those local values. The cache is discarded each snapshot;
-text ranges and the composer are not cached across captures. This follows the
-[UI Automation bulk-fetching model](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-cachingforclients)
-and removes repeated remote property reads without increasing the startup deadline.
+### Adding an application integration
 
-The same request caches ValuePattern/TextPattern availability and ValuePattern's
-read-only flag. Unsupported patterns are not requested live. A supported cached
-writable value still excludes that control; available text patterns retain the
-range-level check where required. Unknown or unsupported cache values fall back
-to the existing live check rather than being assumed read-only. No input values
-or document text are added to the metadata cache. These facts are refreshed with
-each snapshot, including after editor read-only state changes.
+Contributions are welcome through [pull requests](https://github.com/qdg-main/pulse-reader/pulls).
+To suggest an app or discuss a layout before writing code, see
+[application requests](../README.md#request-or-contribute-support-for-another-application).
+
+1. Try the generic reader first. Check whether Windows UI Automation exposes
+   one reliable conversation, stable message identities and a way to tell when
+   the user is viewing the newest messages.
+2. If the app needs custom handling, add an adapter under
+   [Monitoring](../src/PulseReader/Monitoring/) and connect it through
+   [MonitoringCaptureRouter](../src/PulseReader/Monitoring/MonitoringCaptureRouter.cs).
+   Keep app-specific controls and layout rules in the adapter. Reuse the
+   shared message tracking, text preparation and speech queue where possible.
+3. Limit capture to the intended conversation. Treat existing history as a
+   silent baseline. If the conversation disappears or becomes ambiguous,
+   suspend capture. Keep drafts, menus and unrelated panels out of speech.
+4. Add synthetic examples to the [monitoring tests](../tests/PulseReader.InputSequenceTests/WindowMonitoringChecks.cs).
+   Cover new arrivals, redraws, switching conversations and content that
+   must stay silent. Run the monitoring checks from the repository root.
+
+```powershell
+dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSequenceTests.csproj --configuration Release -- --window-monitoring-checks
+```
+
+In the pull request, describe the app version and views tested, what Pulse
+Reader read aloud, and any known limitations. Use invented messages in
+fixtures and remove private content from screenshots and logs.
 
 ## Regression checks
 

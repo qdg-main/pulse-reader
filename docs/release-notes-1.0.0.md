@@ -1,9 +1,7 @@
 # Pulse Reader 1.0.0 release notes
 
-Draft for release review. Version 1.0.0 has not been published. The planned
-GitHub Releases preview will be unsigned. Final antivirus assessment, clean
-Windows qualification, published update delivery and publication approval remain open.
-See [release preparation](releasing.md) before uploading these notes or packages.
+These notes preserve the original 1.0.0 release draft. For the published notes,
+downloads and checksums, see [Pulse Reader v1.0.0 on GitHub](https://github.com/qdg-main/pulse-reader/releases/tag/v1.0.0).
 
 Pulse Reader is a Windows tray application that reads selected text aloud with
 local Kokoro speech. Select text, press `Ctrl + Shift + Space`, and press the
