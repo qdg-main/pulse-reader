@@ -93,6 +93,7 @@ internal sealed class SubmittedTextEchoFilter
                  end < changes.Count && end < start + MaximumCombinedChanges;
                  end++)
             {
+                if (snapshot.IsGenericFeed && changes[end].Key != changes[start].Key) break;
                 combinedWords.AddRange(_fingerprinter.Create(changes[end].Text).WordHashes);
                 var candidateIndex = _candidates.FindIndex(
                     candidate => candidate.Fingerprint.WordHashes.SequenceEqual(combinedWords));

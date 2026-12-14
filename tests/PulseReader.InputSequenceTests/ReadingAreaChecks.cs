@@ -61,6 +61,8 @@ internal static class ReadingAreaChecks
         CheckReturningHistory();
         CheckRollingFeed();
         CheckStructuredChat();
+        await CheckIndependentPostsAsync();
+        CheckLongRunningFeed();
         CheckTurnBoundary();
 
         var oversized = new WindowTextAccumulator();
@@ -285,6 +287,83 @@ internal static class ReadingAreaChecks
         fastSession.ProcessSettled(now.AddSeconds(4), ref last);
         Require(fast.SequenceEqual([shortPost.Text, a.Text, "Extra words.", f.Text]),
             "A short message was delayed or a new post lost its opening when a similar row scrolled away.");
+    }
+
+    private static async Task CheckIndependentPostsAsync()
+    {
+        static CachedCodexTranscriptNode Post(string id, string text) => new(id, 50020, text, "", "description", []);
+        var reader = new GenericFeedAdapter();
+        WindowTextSnapshot Read(params CachedCodexTranscriptNode[] rows) =>
+            reader.Observe(new("chat", 50026, "", "", "log", rows), "log", true);
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        queue.Pause();
+        session.TextAvailable += (_, item) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, item);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        var old = Post("old", "Existing history.");
+        var a = Post("a", "The blue planet has three small moons and one visible satellite.");
+        var b = Post("b", a.Text);
+        var c = Post("c", a.Text.TrimEnd('.') + " with a large green stripe.");
+        var d = Post("d", "I agree too");
+        var e = Post("e", d.Text);
+        session.EstablishBaseline(Read(old), now);
+        void Feed(params CachedCodexTranscriptNode[] rows)
+        {
+            now = now.AddMilliseconds(100);
+            session.ProcessSnapshot(Read(rows), now, ref last);
+        }
+        Feed(old, a);
+        Feed(old, a, b, c, d);
+        Feed(a, b, c, d, e);
+        Feed(a, b, c, d, e);
+        now = now.AddSeconds(3);
+        session.ProcessSettled(now, ref last);
+        var f = Post("f", "Final message.");
+        Feed(b, c, d, e, f);
+        Require(queue.State.PendingItemCount == 6, "Distinct chat rows were dropped or replayed.");
+        queue.Resume();
+        foreach (var row in new[] { a, b, c, d, e, f })
+        {
+            Require(await speech.TakeStartedAsync() == row.Text, "A chat row was shortened or played out of order.");
+            speech.Complete();
+        }
+        using var fp = new WindowTextFingerprinter();
+        var echo = new SubmittedTextEchoFilter(fp);
+        var frame = Read(b, c, d, e, f);
+        echo.Observe([fp.Create("These are separate posts.")], now);
+        var separate = echo.Filter(frame, [new("These are", true, true, "g"),
+            new("separate posts.", true, true, "h")], now);
+        Require(separate.Count == 2 && echo.Filter(frame,
+            [new("These are separate posts.", true, true, "i")], now).Count == 0,
+            "Echo filtering combined separate posts or read the user's own submission.");
+    }
+
+    private static void CheckLongRunningFeed()
+    {
+        var reader = new GenericFeedAdapter();
+        static CachedCodexTranscriptNode Line(int id) => new(id.ToString(), 50020, $"Post {id}.", "", "description", []);
+        var hidden = Line(-1) with { Hidden = true };
+        WindowTextSnapshot Read(IEnumerable<int> ids, bool keepHidden = true) =>
+            reader.Observe(new("chat", 50026, "", "", "log",
+                keepHidden ? [hidden, .. ids.Select(Line)] : ids.Select(Line).ToArray()), "log", true);
+        // Drop 250 rows at a time, retaining three anchors across each roll.
+        var tracker = new WindowTextDeltaTracker();
+        tracker.EstablishBaseline(Read(Enumerable.Range(0, 253)));
+        for (var start = 250; start <= 42_000; start += 250)
+        {
+            var frame = Read(Enumerable.Range(start, 253));
+            Require(frame.IsGenericFeed, $"Continuous chat suspended after {start} rows.");
+            var changes = tracker.Update(frame);
+            Require(changes.Count == 250 && changes[0].Key == (start + 3).ToString()
+                && changes[^1].Key == (start + 252).ToString(), "History rotation lost arrivals or replayed anchors.");
+        }
+        Require(!Read(Enumerable.Range(42_000, 253).Append(39_999)).IsGenericFeed,
+            "Rotation forgot a recently dropped row from the previous history window.");
+        Require(Read(Enumerable.Range(42_000, 253)).IsGenericFeed, "The feed failed to recover after a redraw.");
+        Require(!Read(Enumerable.Range(42_000, 253).Append(-1), keepHidden: false).IsGenericFeed,
+            "A long-hidden row expired despite remaining mounted throughout rotation.");
     }
 
     private static void CheckTurnBoundary()

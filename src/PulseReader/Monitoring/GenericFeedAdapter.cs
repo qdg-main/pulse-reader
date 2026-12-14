@@ -10,7 +10,8 @@ internal sealed class GenericFeedAdapter
     internal const int MaximumCharacters = 100_000;
     private const int MaximumHistoryKeys = 20_000;
     private WindowTextSnapshot? _previous;
-    private readonly HashSet<string> _hidden = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LinkedListNode<string>> _hidden = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _history = new();
     private string _historyView = "";
     internal bool HasFeed => _previous is not null;
 
@@ -201,12 +202,31 @@ internal sealed class GenericFeedAdapter
         }
     }
 
+    private void RememberHidden(string key)
+    {
+        // Keep the last confirmed window as the baseline during rotation.
+        // Refresh still-mounted hidden rows so old, unmounted identities
+        // expire first. A busy chat must never exhaust its history budget.
+        if (_hidden.TryGetValue(key, out var existing))
+        {
+            _history.Remove(existing);
+            _history.AddLast(existing);
+            return;
+        }
+        if (_hidden.Count == MaximumHistoryKeys)
+        {
+            _hidden.Remove(_history.First!.Value);
+            _history.RemoveFirst();
+        }
+        _hidden.Add(key, _history.AddLast(key));
+    }
+
     private WindowTextSnapshot Suspend()
     {
         // The provider may temporarily unmount a whole row or even the list.
         // Keep identities only, so returning to the same view stays quiet.
         if (_previous is not null)
-            foreach (var block in _previous.Blocks) _hidden.Add(block.Key);
+            foreach (var block in _previous.Blocks) RememberHidden(block.Key);
         _previous = null;
         return WindowTextSnapshot.Unavailable;
     }
@@ -228,9 +248,9 @@ internal sealed class GenericFeedAdapter
         {
             _historyView = view;
             _hidden.Clear();
+            _history.Clear();
+            _previous = null;
         }
-        // Do not evict an arbitrary old key and later announce it as new.
-        if (_hidden.Count > MaximumHistoryKeys) return Suspend();
         var blocks = new List<WindowTextBlock>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var revealed = false;
@@ -238,15 +258,18 @@ internal sealed class GenericFeedAdapter
         {
             if (node.Hidden)
             {
-                _hidden.Add(node.Key);
+                RememberHidden(node.Key);
                 return;
             }
             // Revealing controls or decorative images cannot add speech.
             if (UnsafeNode(node) || node.Type is 50006 or 50030) return;
             // Only a silent baseline can consume the remembered key. During
             // a redraw the row may disappear again before that baseline.
-            if (_previous is null) _hidden.Remove(node.Key);
-            else revealed |= _hidden.Contains(node.Key);
+            if (_previous is null)
+            {
+                if (_hidden.Remove(node.Key, out var entry)) _history.Remove(entry);
+            }
+            else revealed |= _hidden.ContainsKey(node.Key);
             foreach (var child in node.Children) TrackVisibility(child);
         }
         var characters = 0;
@@ -280,7 +303,6 @@ internal sealed class GenericFeedAdapter
 
         var snapshot = new WindowTextSnapshot(blocks, Context: new(view));
         var previous = _previous;
-        if (_hidden.Count > MaximumHistoryKeys) return Suspend();
         if (previous?.Context?.ViewKey != view) return _previous = snapshot;
         var before = previous.Blocks;
         if (before.Count == 0)
@@ -300,7 +322,7 @@ internal sealed class GenericFeedAdapter
             for (var i = 0; i < drop; i++)
             {
                 if (keys.Contains(before[i].Key)) return Suspend();
-                _hidden.Add(before[i].Key);
+                RememberHidden(before[i].Key);
             }
         }
         if (blocks.Count < overlap) return Suspend();

@@ -97,6 +97,10 @@ internal static class T3MonitoringChecks
         await CheckQueuedRepliesAsync(early: true);
         await CheckQueuedRepliesAsync(early: false);
         await CheckQueuedRepliesAsync(early: true, continuousGeneration: true);
+        await CheckQueuedRepliesAsync(early: false, inspection: Inspection.Scroll);
+        await CheckQueuedRepliesAsync(early: true, inspection: Inspection.ImagePreview);
+        await CheckQueuedRepliesAsync(early: false, inspection: Inspection.ReturnOnNewPrompt);
+        await CheckQueuedRepliesAsync(early: false, similarSentences: true);
         await CheckCrossTurnRevisionAsync();
         Console.WriteLine("PASS: T3 scoped monitoring, working/final handoff, virtualized prompt continuity, and silent history.");
 
@@ -142,7 +146,10 @@ internal static class T3MonitoringChecks
         }
     }
 
-    private static async Task CheckQueuedRepliesAsync(bool early, bool continuousGeneration = false)
+    private enum Inspection { None, Scroll, ImagePreview, ReturnOnNewPrompt }
+
+    private static async Task CheckQueuedRepliesAsync(bool early, bool continuousGeneration = false,
+        Inspection inspection = Inspection.None, bool similarSentences = false)
     {
         using var fp = new WindowTextFingerprinter();
         using var session = new WindowTextMonitoringSession(new IntPtr(1));
@@ -168,17 +175,31 @@ internal static class T3MonitoringChecks
         }
         var a = User("first", "First question.");
         var b = User("next", "The next question.");
-        string[] expected = ["The first result is ready.", "There is more in the first answer.", "The second result is ready."];
+        string[] expected = similarSentences
+            ? ["The committee voted to keep the main library open on Fridays.",
+                "The committee voted to keep the main library open on Saturdays only during exam season.",
+                "The second result is ready."]
+            : ["The first result is ready.", "There is more in the first answer.", "The second result is ready."];
         var reply = Assistant("a", Text(expected[0]), Text(expected[1]));
         var next = Assistant("b", Text(expected[2]));
         session.EstablishBaseline(Read(true, a), now);
         Advance(100, Read(continuousGeneration, a, reply));
         if (!early) Advance(2000, Read(false, a, reply));
+        if (inspection != Inspection.None)
+        {
+            Advance(2500, inspection == Inspection.ImagePreview
+                ? adapter.ReadModal("current", 50032, "Expanded image preview", "relative [--media-width:92vw]")
+                : adapter.ReadHistoryViewport("current", generating: false));
+            if (inspection != Inspection.ReturnOnNewPrompt) Advance(100, Read(false, a, reply));
+            if (queue.State.PendingItemCount != 2 || session.IsContextSuspended)
+                throw new InvalidOperationException($"Inspection interrupted queued speech during {inspection}.");
+        }
         Advance(197, Read(true, a, reply, b));
         Advance(100, Read(false, a, reply, b, next));
         Advance(2000, Read(false, a, reply, b, next));
         if (!published.SequenceEqual(expected)) throw new InvalidOperationException("A fresh prompt erased a settling answer.");
-        if (queue.State.PendingItemCount != expected.Length) throw new InvalidOperationException("The second final discarded queued sentences.");
+        if (queue.State.PendingItemCount != expected.Length)
+            throw new InvalidOperationException($"Queued sentences lost after {inspection}, similar={similarSentences}.");
         queue.Resume();
         foreach (var sentence in expected)
         {

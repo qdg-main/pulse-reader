@@ -448,9 +448,16 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 lastChangeAt = DateTimeOffset.MinValue;
                 _accumulator.Clear();
                 _pendingRequiresBoundary = false;
-                ResetDraftProgress();
-                _completedResponsePublished = false;
-                _completedResponseGroupKey = "";
+                // A fresh capture baseline is not a fresh playback turn. Keep
+                // the published final for the next handoff, or advance now
+                // if the next prompt arrived while the thread was scrolled.
+                if (!_completedResponsePublished || snapshot.ResponseCycleKey != previousResponse)
+                {
+                    if (_completedResponsePublished) _playbackTurn++;
+                    ResetDraftProgress();
+                    _completedResponsePublished = false;
+                    _completedResponseGroupKey = "";
+                }
                 EstablishBaseline(snapshot, now);
                 _diagnostics?.RecordSnapshot("t3-capture-resume-baseline", snapshot, []);
                 return;
@@ -607,7 +614,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
 
                 var unread = Enumerable.Range(0, finalUnits.Count).Where(index => !played.Contains(index)).ToArray();
                 _publishedUnitFilter.StartResponseCycle();
-                publishedFinalIndices = Publish(unread.Select(index => finalUnits[index]).ToArray(), beginsCompletedResponse: true)
+                publishedFinalIndices = Publish(unread.Select(index => finalUnits[index]).ToArray(), Publication.Final)
                     .Select(index => unread[index]).Concat(played).Order().ToArray();
                 _publishedUnitFilter.Filter(finalUnits, DateTimeOffset.UtcNow);
                 if (played.Count > 0) _diagnostics?.RecordSignal("t3-resumed-final-reconciled");
@@ -619,7 +626,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 // unread sentences; publishing the whole answer would replay it.
                 var prefixCount = _publishedDraftUnits.Count;
                 var prefixIndices = _publishedDraftUnitIndices.ToArray();
-                var appendedIndices = Publish(finalUnits.Skip(prefixCount).ToArray());
+                var appendedIndices = Publish(finalUnits.Skip(prefixCount).ToArray(), Publication.FinalContinuation);
                 publishedFinalIndices = prefixIndices.Concat(appendedIndices.Select(index => prefixCount + index)).ToArray();
             }
             else if (sameTurn && (commonPrefix > 0
@@ -652,7 +659,7 @@ internal sealed class WindowTextMonitoringSession : IDisposable
             else
             {
                 _publishedUnitFilter.StartResponseCycle();
-                publishedFinalIndices = Publish(finalUnits, beginsCompletedResponse: true);
+                publishedFinalIndices = Publish(finalUnits, Publication.Final);
             }
             ResetDraftProgress();
             // Retain the latest completed body too: the quiet-period gate can
@@ -739,12 +746,15 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 isDiscreteMessage: true, speechRequest: request));
     }
 
-    private IReadOnlyList<int> Publish(
-        IReadOnlyList<string> units,
-        bool beginsCompletedResponse = false,
-        bool deduplicate = true)
+    private enum Publication { Stream, Final, FinalContinuation }
+
+    private IReadOnlyList<int> Publish(IReadOnlyList<string> units, Publication kind = Publication.Stream)
     {
-        var publishableUnits = deduplicate ? _publishedUnitFilter.Filter(units, DateTimeOffset.UtcNow) : units;
+        // Generic rows are already matched by identity and checked for
+        // continuity. Identical words can come from independent speakers.
+        var publishableUnits = _isGenericFeed
+            ? units.Where(unit => unit.Any(char.IsLetterOrDigit)).ToArray()
+            : _publishedUnitFilter.Filter(units, DateTimeOffset.UtcNow);
         var publishedIndices = new List<int>(publishableUnits.Count);
         var nextPublished = 0;
         for (var index = 0; index < units.Count && nextPublished < publishableUnits.Count; index++)
@@ -780,8 +790,8 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 this,
                 new MonitoredTextEventArgs(
                     publishableUnits[index],
-                    beginsCompletedResponse && index == 0,
-                    ContextVersion, isDiscreteMessage: !deduplicate,
+                    kind == Publication.Final && index == 0,
+                    ContextVersion, isDiscreteMessage: _isGenericFeed || kind != Publication.Stream || _completedResponsePublished,
                     playbackFinished: playback is null ? null : () => playback.MarkFinished(draftIndex),
                     playbackTurn: _playbackTurn));
         }

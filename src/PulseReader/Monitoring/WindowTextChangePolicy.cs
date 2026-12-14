@@ -8,6 +8,7 @@ internal sealed class WindowTextChangePolicy
     private ProvisionalTextChangeFilter _provisionalFilter;
     private ConsolidatedTextFilter _consolidatedFilter;
     private string _responseCycleKey = "";
+    private bool _genericFeed;
     private readonly CodexFinalResponseGate _codexFinalGate = new();
     private readonly CodexThoughtSettlementFilter? _codexThoughtSettlement;
 
@@ -44,6 +45,7 @@ internal sealed class WindowTextChangePolicy
         DateTimeOffset now)
     {
         ResponseCycleStarted = false;
+        _genericFeed = snapshot.IsGenericFeed;
         var coalesced = CoalesceContentGroups(CoalesceSiblingFragments(changes));
         var withoutEcho = _echoFilter.Filter(snapshot, coalesced, now);
         var suppressedEchoChanges = coalesced.Except(withoutEcho).ToArray();
@@ -87,7 +89,10 @@ internal sealed class WindowTextChangePolicy
                 .Where(change => !string.IsNullOrEmpty(change.Key))
                 .Select(change => change.Key));
         var withoutVolatile = _volatileFilter.Filter(withoutEcho, currentKeys, now,
-            snapshot.IsGenericFeed ? snapshot.Blocks.LastOrDefault()?.Key : null);
+            _genericFeed ? snapshot.Blocks.LastOrDefault()?.Key : null);
+        // A generic feed has already validated each row's identity and
+        // extracted only appended text. Never consolidate across posts.
+        if (_genericFeed) return withoutVolatile;
         var withoutProvisional = _provisionalFilter.Filter(withoutVolatile, now);
         var withoutAggregateDuplicates = RemoveAggregateStatusDuplicates(
             withoutProvisional,
@@ -101,6 +106,7 @@ internal sealed class WindowTextChangePolicy
 
     public IReadOnlyList<WindowTextChange> TakeSettled(DateTimeOffset now)
     {
+        if (_genericFeed) return _volatileFilter.TakeSettled(now);
         var final = _codexFinalGate.TakeReady(now);
         if (final.Count > 0)
         {

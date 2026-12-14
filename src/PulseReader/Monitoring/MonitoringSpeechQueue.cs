@@ -130,7 +130,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         Enqueue(
             text,
             MonitoringSpeechItemKind.Monitored,
-            discardPendingMonitoring: true, playbackTurn: playbackTurn);
+            discardPendingMonitoring: true, isDiscreteMessage: true, playbackTurn: playbackTurn);
 
     public void ReconcileCompletedResponse(IReadOnlyList<string> draftUnits, IReadOnlyList<string> finalUnits,
         IReadOnlyList<int>? publishedDraftIndices = null, int draftPrefixOffset = 0, int finalPrefixOffset = 0,
@@ -233,7 +233,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 if (string.IsNullOrWhiteSpace(unit)) continue;
                 var text = unit.Trim();
                 if (_monitoredQueueCharacters + text.Length > MaximumMonitoredQueueCharacters) { capacityReached = true; continue; }
-                _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored, now, now, _contextGeneration, PlaybackTurn: playbackTurn));
+                _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored,
+                    now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                 _monitoredQueueCharacters += text.Length;
             }
             if (unreadOpening)
@@ -243,7 +244,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 else
                 {
                     _monitoredItems.Enqueue(new MonitoringSpeechItem(opening, MonitoringSpeechItemKind.Monitored,
-                        now, now, _contextGeneration, PlaybackTurn: playbackTurn));
+                        now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                     _monitoredQueueCharacters += opening.Length;
                 }
             }
@@ -254,7 +255,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     capacityReached = true;
                     continue;
                 }
-                _monitoredItems.Enqueue(item);
+                _monitoredItems.Enqueue(item with { IsDiscreteMessage = true });
                 _monitoredQueueCharacters += item.Text.Length;
             }
 
@@ -285,7 +286,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     continue;
                 }
                 _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored,
-                    now, now, _contextGeneration, PlaybackTurn: playbackTurn));
+                    now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                 _monitoredQueueCharacters += text.Length;
             }
         }
@@ -457,6 +458,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 ManualGeneration: _manualGeneration, ManualPlacement: manualPlacement);
             if (kind == MonitoringSpeechItemKind.Monitored)
             {
+                // Only streaming drafts can supersede one another by word
+                // overlap. A final revision has explicit positions above.
                 if (!isDiscreteMessage) item = RemoveSupersededMonitoredItemsLocked(item);
                 if (_monitoredQueueCharacters + item.Text.Length
                     > MaximumMonitoredQueueCharacters)
