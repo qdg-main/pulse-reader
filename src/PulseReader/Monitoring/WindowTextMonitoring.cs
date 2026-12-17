@@ -717,6 +717,12 @@ internal sealed class WindowTextMonitoringSession : IDisposable
                 units = retained;
             }
         }
+        if (_pendingRequiresBoundary && !_completedResponsePublished)
+        {
+            var retained = _t3ResponseHistory.FilterRemountedPassages(_draftResponseKey, units, _fingerprinter);
+            if (retained.Count < units.Count) _diagnostics?.RecordSignal("t3-historical-passage-suppressed");
+            units = retained;
+        }
         Publish(units);
     }
 

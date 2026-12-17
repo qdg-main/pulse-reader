@@ -76,6 +76,7 @@ internal static class T3MonitoringChecks
         CheckAgentPromptCards();
         CheckHistoricalOpeningOnWorkingRedraw();
         CheckBulkReplayAcrossResponseCycles();
+        CheckPartialHistoryDuringProgress();
         CheckOneWordOnWorkingRedraw();
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: true);
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: false);
@@ -693,6 +694,50 @@ internal static class T3MonitoringChecks
             session.ProcessSnapshot(snapshot, now, ref lastChange, "fixture");
             session.ProcessSettled(now, ref lastChange);
         }
+    }
+
+    private static void CheckPartialHistoryDuringProgress()
+    {
+        var history = Enumerable.Range(1, 24)
+            .Select(i => $"Historical step {i} was checked against the original record and reported to the user.").ToArray();
+        var prior = User("prior", "Review the original report.");
+        var answer = Assistant("answer", Text(string.Join(' ', history)));
+        var current = User("current", "Review a different report.");
+        const string progress = "The new review has started with a separate set of documents.";
+        const string fresh = "There is a new result to report from the current review.";
+        var live = Assistant("live", Text(progress));
+        var next = Assistant("next", Text(fresh));
+        var excerpt = history.Skip(4).Take(15).ToArray();
+        var remounted = Assistant("rebuilt", Text(string.Join(' ', excerpt)));
+        foreach (var location in new[] { "before", "after", "only" })
+        {
+            using var fixture = new T3PlaybackFixture();
+            fixture.Attach(false, prior);
+            fixture.Feed(false, prior, answer);
+            fixture.Feed(false, prior, answer);
+            fixture.Feed(true, current, live);
+            if (!fixture.Spoken.SequenceEqual(history.Append(progress)))
+                throw new InvalidOperationException("Missing initial T3 history or progress.");
+            // The prompt scrolls out of the accessibility tree. One older
+            // reply returns with new row IDs and neither its beginning nor end.
+            CachedCodexTranscriptNode[] rows = location switch
+            {
+                "before" => [remounted, live, next],
+                "after" => [live, remounted, next],
+                _ => [remounted, next]
+            };
+            fixture.FeedAfter(TimeSpan.FromHours(6), true, rows);
+            fixture.Feed(true, rows);
+            if (!fixture.Spoken.SequenceEqual(history.Append(progress).Append(fresh)))
+                throw new InvalidOperationException($"T3 replayed a partial answer or lost live progress ({location}).");
+        }
+        using var recap = new T3PlaybackFixture();
+        recap.Attach(false, prior);
+        recap.Feed(false, prior, answer);
+        recap.Feed(false, prior, answer);
+        recap.Feed(true, User("quote", "Repeat the middle section."), remounted);
+        if (!recap.Spoken.SequenceEqual(history.Concat(excerpt)))
+            throw new InvalidOperationException("A confirmed T3 prompt could not quote an earlier passage.");
     }
 
     private static void CheckBulkReplayAcrossResponseCycles()

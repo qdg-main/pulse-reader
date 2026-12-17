@@ -283,7 +283,7 @@ internal sealed class T3ConversationAdapter
             _recentAssistantRows.Remove(_assistantRowOrder.Dequeue());
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey, Context: new(view), T3PromptHash: _promptHash,
             HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation,
-            PreviousReplyConfirmed: previousReplyConfirmed);
+            PreviousReplyConfirmed: previousReplyConfirmed, T3PromptVisible: promptNode is not null && prompt == anchor);
 
         string ReadPromptHash()
         {

@@ -38,7 +38,8 @@ internal sealed record WindowTextSnapshot(
     bool HasNewPrompt = false,
     bool T3StartsContinuation = false,
     bool T3CapturePaused = false,
-    bool PreviousReplyConfirmed = false)
+    bool PreviousReplyConfirmed = false,
+    bool T3PromptVisible = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
     internal bool IsGenericFeed => Context?.ViewKey.StartsWith("generic:", StringComparison.Ordinal) == true;
