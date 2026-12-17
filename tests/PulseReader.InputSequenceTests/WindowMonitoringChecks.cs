@@ -861,7 +861,7 @@ internal static class WindowMonitoringChecks
 
     private static void CheckDiagnosticPrivacyAndCorrelation()
     {
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
         var directory = Path.Combine(
             Path.GetTempPath(),
             $"pulse-reader-monitor-diagnostics-{Guid.NewGuid():N}");

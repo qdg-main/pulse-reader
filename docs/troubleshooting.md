@@ -78,9 +78,11 @@ conversations or sent a reply. See [window monitoring](configuration.md#window-m
 for behaviour specific to each application.
 
 If an application update changes its accessible layout, keep a small repeatable
-example and the source application version. Release builds do not expose the
-developer monitoring-capture log. Do not post screenshots or logs containing
-private conversation text.
+example and the source application version. For an intermittent replay, note
+the approximate time and whether the reader was speaking a progress update
+or a final answer. Standard releases do not record monitoring traces. A
+[diagnostic build](development.md#monitoring-diagnostics) can collect evidence
+for a future occurrence. Keep private text out of public reports.
 
 ## An update fails
 

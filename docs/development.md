@@ -82,7 +82,25 @@ Text nodes inside editable accessibility controls are excluded, including browse
 
 Appended output is accumulated until a complete sentence is available; an incomplete generic fragment is released after 700 ms without further changes. Codex working updates wait three seconds per completed sentence before publication. Later tokens do not restart an unchanged sentence's timer; a rewrite replaces a pending version rather than speaking both. Final answers and other applications retain their existing timing. Together with the playback startup buffer, the initial Codex thought typically waits about four seconds. Run `--thought-settlement-checks` for deterministic settlement and session-integration coverage. Monitoring speech uses a unit queue so pause can buffer arrivals and a manually selected passage from another window can take priority after the current unit. A 100,000-character unread-queue limit pauses playback and warns the user. Closing the source, using the monitoring bar's stop control, or choosing **Stop monitoring** from the tray disposes the watcher without blocking the tray UI thread.
 
-For a bounded accessibility-structure investigation, use a Debug build and launch it with `--monitor-diagnostics <path>`. This developer-only mode is compiled out of Release builds. It records control types, roles, bounds, change classifications, and salted fingerprints to a JSON Lines file. It never writes observed text or automation identifiers. The random salt is held only for that process, allowing identical or split text to be correlated within one diagnostic run without creating reusable text hashes. Signal counts are aggregated into the next snapshot, and unchanged accessibility nodes are omitted, to keep high-frequency providers from producing oversized logs.
+### Monitoring diagnostics
+
+For extended listening tests, build a separate copy with Release optimisations
+and diagnostic logging enabled. The ordinary Release build excludes logging.
+Exit the running reader from the tray before starting the diagnostic copy.
+Both builds share settings, models and the single-instance check.
+
+```powershell
+dotnet build src/PulseReader/PulseReader.csproj -c Release --artifacts-path artifacts/reader-diagnostics -p:PulseReaderDiagnostics=true
+& ./artifacts/reader-diagnostics/bin/PulseReader/release/PulseReader.exe --monitor-performance-only
+```
+
+Look for the **Monitoring diagnostics enabled** notification, then attach as
+usual. Without a path, each launch creates a timestamped log in
+`%LOCALAPPDATA%\PulseReader\Diagnostics`. Note the approximate local time and
+the application if a problem occurs. Keep the files from that run together.
+Rotation limits apply per launch. Delete old runs when the investigation ends.
+
+For a bounded accessibility-structure investigation, use a Debug build and launch it with `--monitor-diagnostics <path>`. It records control types, roles, bounds, change classifications, and salted fingerprints to a JSON Lines file. It never writes observed text or automation identifiers. The random salt is held only for that process, allowing identical or split text to be correlated within one diagnostic run without creating reusable text hashes. Signal counts are aggregated into the next snapshot, and unchanged accessibility nodes are omitted, to keep high-frequency providers from producing oversized logs.
 
 Diagnostic runs also write `<path>.performance.jsonl` every five seconds. Samples
 include capture/processing/logging stage timings, event counts, snapshot sizes,
@@ -107,11 +125,12 @@ disables that writer without stopping monitoring. Run
 and post-detach sampling checks. These diagnostics measure behaviour; they do
 not change capture frequency, settlement or pronunciation.
 
-For a low-overhead capture investigation, launch Debug with
-`--monitor-performance-only <path>` instead. This retains numeric metrics and
-salted text/publication fingerprints but does not request detailed structural
-observations. Capture stage labels distinguish application detection, visible
-and conversation enumeration, element/ancestor inspection and response activity.
+The compact `--monitor-performance-only` mode keeps numeric metrics, salted
+fingerprints of changed text and speech units, and T3 prompt and capture
+transitions. It skips unchanged T3 polls and omits individual word hashes,
+line details and structural observations. Match published units to speech
+start results within a run. A successful start alone cannot prove completion.
+The extra hashing and disk writes can affect timing.
 
 Monitoring startup has an eight-second deadline. A timeout or caller
 cancellation invalidates startup and is checked between capture phases, nodes

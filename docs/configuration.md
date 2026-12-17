@@ -90,9 +90,9 @@ including in all-users installations:
 
 The classifier writes these process-output snapshots after successful startup
 or a startup failure.
-Release builds do not create window-monitoring traces. A Debug build can record
-one when explicitly launched with `--monitor-diagnostics`; see
-[monitoring diagnostics](development.md#window-monitoring).
+
+Standard Release builds do not create window-monitoring traces. For testing
+with an opt-in diagnostic build, see [monitoring diagnostics](development.md#monitoring-diagnostics).
 
 ## Installation scope and cleanup
 

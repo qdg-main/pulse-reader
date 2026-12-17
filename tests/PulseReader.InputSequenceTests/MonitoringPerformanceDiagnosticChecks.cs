@@ -28,10 +28,38 @@ internal static class MonitoringPerformanceDiagnosticChecks
             }
             Require(File.ReadAllText(bounded).Contains("diagnostic-record-omitted", StringComparison.Ordinal),
                 "An oversized record was not explicitly marked as omitted.");
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
             using (var mode = WindowMonitoringDiagnosticLog.CreateFromArguments(
-                [WindowMonitoringDiagnosticLog.PerformanceOnlyArgumentName, modePath]))
-                Require(mode is not null && !mode.IncludeStructure, "Performance-only mode still requests structural capture.");
+                [WindowMonitoringDiagnosticLog.PerformanceOnlyArgumentName, modePath])
+                ?? throw new InvalidOperationException("Diagnostic mode was unavailable."))
+            {
+                Require(!mode.IncludeStructure, "Performance-only mode still requests structural capture.");
+                var frame = new WindowTextSnapshot([], ResponseCycleKey: "t3-message:private-response",
+                    Context: new("t3:private-thread"), T3PromptVisible: true);
+                mode.RecordSnapshot("baseline", frame, []);
+                for (var i = 0; i < 100; i++)
+                {
+                    mode.RecordSignal("structure-changed");
+                    mode.RecordSnapshot("watchdog", frame, []);
+                }
+                frame = frame with { T3PromptVisible = false };
+                mode.RecordSnapshot("watchdog", frame, []);
+                mode.RecordSignal("t3-historical-passage-suppressed");
+                mode.RecordSnapshot("watchdog", frame, []);
+                mode.RecordPublishedUnits(["Private fixture words."]);
+                mode.RecordSpeechResult(MonitoringSpeechItemKind.Monitored, "Private fixture words.",
+                    PulseReader.Speech.SpeechStartResult.Success());
+            }
+            var records = File.ReadAllLines(modePath);
+            Require(records.Length == 6 && records[3].Contains("t3-historical-passage-suppressed")
+                && !records.Any(line => line.Contains("private", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("wordHashes") || line.Contains("firstCodePoint")),
+                "Compact diagnostics lost a transition, recorded idle polling or exposed extra detail.");
+            using var published = JsonDocument.Parse(records[4]);
+            using var started = JsonDocument.Parse(records[5]);
+            Require(published.RootElement.GetProperty("units")[0].GetProperty("fingerprint").GetProperty("hash").GetString()
+                == started.RootElement.GetProperty("text").GetProperty("fingerprint").GetProperty("hash").GetString(),
+                "Compact diagnostics lost correlation between publication and playback.");
             using (var diagnostics = new MonitoringPerformanceDiagnostics(performance, startTimer: false))
             {
                 diagnostics.Attached(IntPtr.Zero);
@@ -84,6 +112,10 @@ internal static class MonitoringPerformanceDiagnosticChecks
                     "Performance sampling exposed text or failed to measure the reader process.");
             }
             finally { foreach (var entry in entries) entry.Dispose(); }
+#else
+            Require(WindowMonitoringDiagnosticLog.CreateFromArguments(
+                [WindowMonitoringDiagnosticLog.PerformanceOnlyArgumentName, modePath]) is null && !File.Exists(modePath),
+                "Normal Release builds must not enable monitoring logs.");
 #endif
             Console.WriteLine("PASS: bounded diagnostic rotation and performance worker/counter/privacy/recovery sampling.");
         }
