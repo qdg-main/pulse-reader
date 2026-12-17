@@ -11,7 +11,7 @@ namespace PulseReader.Speech;
 
 internal sealed class KokoroSpeechService :
     IConfigurableKokoroSpeechService,
-    IPlaybackNavigationSpeechService
+    IPlaybackNavigationSpeechService, IAsyncDisposable
 {
     internal const string DefaultVoice = KokoroSpeechSettings.DefaultVoice;
     internal const int RapidBackWindowMilliseconds = 750;
@@ -24,7 +24,7 @@ internal sealed class KokoroSpeechService :
     private VoiceSelection? _cachedVoiceSelection;
     private KokoroVoice? _cachedVoice;
     private CancellationTokenSource? _requestCancellation;
-    private Task<KokoroTTS>? _engineLoadTask;
+    private readonly SharedInitialization<KokoroTTS> _engineLoad;
     private KokoroTTS? _engine;
     private KokoroPlaybackSession? _currentSession;
     private KokoroPlaybackPlan? _currentPlan;
@@ -40,6 +40,7 @@ internal sealed class KokoroSpeechService :
         IContextualPronunciationProcessor? contextualPronunciation = null)
     {
         _modelStore = modelStore ?? new KokoroModelStore();
+        _engineLoad = new(LoadEngineAsync);
         _settings = settings ?? KokoroSpeechSettings.Default;
         _contextualPronunciation = contextualPronunciation;
         _contextualPronunciation?.SetEnabled(_settings.ContextualPronunciationEnabled);
@@ -51,6 +52,8 @@ internal sealed class KokoroSpeechService :
             false,
             string.Empty,
             "The optional contextual-pronunciation service is unavailable.");
+
+    public PlaybackOutcome LastOutcome { get; private set; }
 
     public SpeechPlaybackState State
     {
@@ -99,6 +102,7 @@ internal sealed class KokoroSpeechService :
     public async Task<SpeechStartResult> TrySpeakAsync(SpeechRequest request)
     {
         CancellationTokenSource requestCancellation;
+        CancellationToken requestToken;
         KokoroSpeechSettings settings;
         KokoroPlaybackSession? session = null;
 
@@ -114,11 +118,13 @@ internal sealed class KokoroSpeechService :
                 return SpeechStartResult.Failure("Kokoro speech synthesis is already active.");
             }
 
+            LastOutcome = PlaybackOutcome.Unknown;
             _state = SpeechPlaybackState.Preparing;
             _currentSession = null;
             ResetBackSequenceLocked();
             _requestCancellation = new CancellationTokenSource();
             requestCancellation = _requestCancellation;
+            requestToken = requestCancellation.Token;
             settings = _settings;
         }
 
@@ -128,7 +134,7 @@ internal sealed class KokoroSpeechService :
         {
             var prepared = await Task.Run(
                 request.Prepare,
-                requestCancellation.Token);
+                requestToken);
             IReadOnlyList<ContextualPronunciationTarget> contextualTargets =
                 Array.Empty<ContextualPronunciationTarget>();
             ChannelReader<ContextualPronunciationProgress>? contextualProgress = null;
@@ -140,20 +146,20 @@ internal sealed class KokoroSpeechService :
                 {
                     contextualProgress = StartContextualProgress(
                         prepared,
-                        requestCancellation.Token);
+                        requestToken);
                 }
             }
 
-            var engineTask = GetEngineAsync(requestCancellation.Token);
+            var engineTask = _engineLoad.GetAsync(requestToken);
             var voiceTask = Task.Run(
                 () => ResolveVoice(settings),
-                requestCancellation.Token);
+                requestToken);
             var engine = await engineTask;
             var voice = await voiceTask;
             var pipeline = CreatePipelineConfig(settings.Speed);
             var deterministicPlan = await Task.Run(
                 () => CreatePlaybackPlan(prepared, voice, pipeline),
-                requestCancellation.Token);
+                requestToken);
 
             if (contextualProgress is not null)
             {
@@ -166,10 +172,10 @@ internal sealed class KokoroSpeechService :
                 if (initialSegments.Count == 0)
                 {
                     var firstProgress = await contextualProgress.ReadAsync(
-                        requestCancellation.Token);
+                        requestToken);
                     initialPlan = await Task.Run(
                         () => CreatePlaybackPlan(firstProgress.Document, voice, pipeline),
-                        requestCancellation.Token);
+                        requestToken);
                     initialEndUnit = GetResolvedRangeEnd(
                         contextualTargets,
                         firstProgress,
@@ -214,7 +220,7 @@ internal sealed class KokoroSpeechService :
             }
 
             var plan = deterministicPlan;
-            requestCancellation.Token.ThrowIfCancellationRequested();
+            requestToken.ThrowIfCancellationRequested();
             session = new KokoroPlaybackSession(
                 engine,
                 voice,
@@ -231,7 +237,7 @@ internal sealed class KokoroSpeechService :
         catch (OperationCanceledException)
         {
             session?.Dispose();
-            CompleteRequest(requestCancellation);
+            CompleteRequest(requestCancellation, PlaybackOutcome.Cancelled);
             return SpeechStartResult.CanceledResult;
         }
         catch (Exception exception) when (exception is HttpRequestException
@@ -248,8 +254,7 @@ internal sealed class KokoroSpeechService :
                                           or ArgumentException)
         {
             session?.Dispose();
-            ResetFailedEngineLoad();
-            CompleteRequest(requestCancellation);
+            CompleteRequest(requestCancellation, PlaybackOutcome.Failed);
             return SpeechStartResult.Failure(
                 "Kokoro could not initialize or synthesize the selected text.");
         }
@@ -290,8 +295,8 @@ internal sealed class KokoroSpeechService :
         PreparedDocument document,
         CancellationToken cancellationToken)
     {
-        var channel = Channel.CreateUnbounded<ContextualPronunciationProgress>(
-            new UnboundedChannelOptions
+        var channel = Channel.CreateBounded<ContextualPronunciationProgress>(
+            new BoundedChannelOptions(4)
             {
                 SingleReader = true,
                 SingleWriter = true
@@ -316,17 +321,15 @@ internal sealed class KokoroSpeechService :
                     return writer.WriteAsync(progress, token);
                 },
                 cancellationToken);
-            writer.TryComplete();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            writer.TryComplete();
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
+            // Progress snapshots are cumulative. If the channel is full the
+            // consumer finishes from its latest valid deterministic plan.
             writer.TryWrite(new ContextualPronunciationProgress(latestDocument, -1, true));
-            writer.TryComplete();
         }
+        finally { writer.TryComplete(); }
     }
 
     private async Task AppendContextualProgressAsync(
@@ -685,6 +688,7 @@ internal sealed class KokoroSpeechService :
 
             if (_state != SpeechPlaybackState.Idle)
             {
+                LastOutcome = PlaybackOutcome.Stopped;
                 _state = SpeechPlaybackState.Idle;
                 stateChanged = true;
             }
@@ -865,24 +869,6 @@ internal sealed class KokoroSpeechService :
         }
     }
 
-    private async Task<KokoroTTS> GetEngineAsync(CancellationToken cancellationToken)
-    {
-        Task<KokoroTTS> loadTask;
-
-        lock (_stateLock)
-        {
-            if (_engine is not null)
-            {
-                return _engine;
-            }
-
-            _engineLoadTask ??= LoadEngineAsync(cancellationToken);
-            loadTask = _engineLoadTask;
-        }
-
-        return await loadTask;
-    }
-
     private async Task<KokoroTTS> LoadEngineAsync(CancellationToken cancellationToken)
     {
         var modelPath = await _modelStore.GetModelPathAsync(cancellationToken);
@@ -922,6 +908,7 @@ internal sealed class KokoroSpeechService :
             _state = session.State;
             if (_state == SpeechPlaybackState.Idle)
             {
+                LastOutcome = session.Outcome;
                 completed = true;
                 _currentSession = null;
                 ClearPlaybackPlanLocked();
@@ -930,6 +917,9 @@ internal sealed class KokoroSpeechService :
             }
         }
 
+        // A failed output can end a session while the bounded contextual
+        // producer is waiting for space. Unblock it before releasing the token.
+        requestCancellation?.Cancel();
         requestCancellation?.Dispose();
         if (completed)
         {
@@ -973,7 +963,7 @@ internal sealed class KokoroSpeechService :
         SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void CompleteRequest(CancellationTokenSource requestCancellation)
+    private void CompleteRequest(CancellationTokenSource requestCancellation, PlaybackOutcome outcome)
     {
         var stateChanged = false;
 
@@ -984,6 +974,7 @@ internal sealed class KokoroSpeechService :
                 return;
             }
 
+            LastOutcome = outcome;
             _requestCancellation = null;
             _currentSession = null;
             ClearPlaybackPlanLocked();
@@ -1004,17 +995,6 @@ internal sealed class KokoroSpeechService :
         }
     }
 
-    private void ResetFailedEngineLoad()
-    {
-        lock (_stateLock)
-        {
-            if (_engine is null && _engineLoadTask is { IsCompleted: true })
-            {
-                _engineLoadTask = null;
-            }
-        }
-    }
-
     private void ClearPlaybackPlanLocked()
     {
         _currentPlan = null;
@@ -1028,6 +1008,15 @@ internal sealed class KokoroSpeechService :
         _lastBackTimestamp = 0;
     }
 
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        Stop();
+        if (_contextualPronunciation is IAsyncDisposable processor)
+            await processor.DisposeAsync();
+        Dispose();
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -1037,6 +1026,7 @@ internal sealed class KokoroSpeechService :
 
         _disposed = true;
         Stop();
+        _engineLoad.Dispose();
         _contextualPronunciation?.Dispose();
 
         // KokoroSharp cannot interrupt an ONNX inference step. Its worker thread is

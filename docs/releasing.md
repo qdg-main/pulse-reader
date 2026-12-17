@@ -1,12 +1,20 @@
-# Prepare the first release
+# Prepare a Pulse Reader release
 
-This guide is for maintainers preparing Pulse Reader 1.0.0. The installer definition and application setup flow are implemented, but distribution is not approved yet. Do not publish a tag or upload a public release until the checks below are complete.
+Use the public [Pulse Reader repository](https://github.com/qdg-main/pulse-reader)
+for development and releases. [Version 1.0.0](https://github.com/qdg-main/pulse-reader/releases/tag/v1.0.0)
+is published. The dated candidate reports below record the original qualification
+work. Repeat the relevant checks against the exact packages for each new release.
 
-## Remaining before public release
+## Before publishing an update
+
+Test the branch's Release build during review. After the changes are accepted,
+confirm the intended source commit and release version in `Directory.Build.props`.
+Build fresh packages, check the [upgrade path](updating.md) from the previous
+stable version, and record the results before requesting publication approval.
 
 - Bitdefender previously quarantined `tools/build-release.ps1` with a `Heur.BZC.PZQ.Boxter` detection. The user restored it for exact-source review; the completed recipe now builds both package variants. This does not establish an antivirus-clean result. Defer a possible false-positive report until the final packaging state is available. No antivirus exclusions or protection changes are part of this workflow.
-- Finish final-package and publication checks. The [30 October qualification](updater-qualification-20261030.md) covers framework-dependent portable/per-user updates, the real shipping startup path, an actual Cancel update click, and self-contained all-users UAC cancellation/approval with a different administrator. Approval passed after a Windows consent-process crash and retry; that failure remains recorded. Public asset delivery is still unavailable for testing, and broader OS/DPI/power-loss coverage remains limited. Earlier candidate records below are historical, not the latest qualification status.
-- Obtain explicit approval for the final release assets and publication. On 24 November 2026, the maintainer chose a no-spend, unsigned GitHub Releases preview, with no paid signing, Store submission or alternative distribution. This settles the signing choice, but final antivirus assessment and clean Windows qualification remain gates. `PublicReleaseReady` stays false.
+- Review the [30 October qualification](updater-qualification-20261030.md) for the original updater coverage, the Windows consent-process crash and retry, and outstanding platform limits.
+- Check the final packages on a clean Windows profile and complete the antivirus assessment. The packaging script leaves `PublicReleaseReady` false. Obtain explicit approval for the assets, tag and publication.
 
 The maintainer accepted all ten frontend listening pairs. The current code/data
 and [Microsoft runtime reviews](licensing-microsoft-runtime-review.md) support
@@ -680,65 +688,35 @@ Normal host installation, settings and models
 were untouched. No Git commit, public release or antivirus submission occurred
 as part of this qualification.
 
-## Repository ownership and launch handoff
+## Release repository and package checks
 
-The official source and updater location is `qdg-main/pulse-reader`.
-The clean-snapshot repository identity is `1470996631`. Its temporary private
-preparation name was `qdg-main/pulse-reader-clean-staging`; the required final
-name is exactly `qdg-main/pulse-reader`.
+Use `qdg-main/pulse-reader` for the source, pull requests and release assets.
+Check the push destination with `git remote -v` before publishing. Keep the
+original private development history separate. Never import its commits into the
+public repository.
 
-The original development history is preserved privately as
-`qdg-main/pulse-reader-private-history`, repository ID `1341244162`, including
-its branches and pull requests. The reviewed source for this snapshot was
-`dc50053465a913bf2bb978f67f807590889905e1`; it is provenance, not a Git parent.
-Do not merge or push the original history into the clean repository.
+The updater uses unauthenticated requests to the public repository. Preserve
+the origin, redirect, digest, length, checksum and terms checks. Keep credentials
+out of the application. The stable updater ignores draft releases and prereleases.
 
-The existing `P:\Code\Pulse-Reader` checkout retains the private history and
-must target only its private-history origin. The canonical source uses a fresh
-separate clone at `P:\Code\Pulse-Reader-Canonical-20261124`. T3 project
-registration and historical PR links must be checked separately through an
-authorized client; a cached project name is not proof of the local push target.
-Local credential failures must use approved authentication; never copy a token
-into the app or bypass authentication.
-
-Source ownership and public update distribution are separate decisions.
-The updater uses unauthenticated requests and exact canonical URLs; transferring
-a private repository does not make its releases publicly readable. Public
-access at the canonical GitHub release location requires separate approval;
-keep the repository private until then. Keep origin, redirect, digest, length,
-checksum and terms validation intact. No credential belongs in the app.
-
-For the approved preview plan, recommend the standard Windows x64 installer
-and provide `SHA256SUMS.txt` covering the exact final downloads. Use a brief
-warning such as: "Unsigned preview: Windows may show an unknown-publisher or
-SmartScreen reputation warning. Verify the matching SHA-256 checksum before
-running." A checksum establishes byte agreement, not an antivirus result.
-If the GitHub release is marked as a prerelease, the stable updater deliberately
-ignores it; preview users would download manually. No preview update channel is
-introduced by this migration. The preview plan does not approve publication,
-tagging, visibility changes or skipping the scan and clean Windows gates.
-
-There is no GitHub Actions release workflow in this checkout. The existing
-workflow is the local `tools/build-release.ps1` recipe followed by reviewed,
-approved uploads through GitHub Releases at the chosen distribution repository.
-Do not add automatic publication as part of ownership migration. Build fresh
-packages after the owner change; old local candidates contain the old endpoint.
+Use the local `tools/build-release.ps1` recipe. Recommend the standard Windows
+x64 installer and supply `SHA256SUMS.txt` for the exact downloads. For unsigned
+packages, explain the possible Windows publisher and SmartScreen warnings.
 Run `--update-catalog-checks` and `--update-handoff-checks` through the test
 project, then qualify the fresh assets using `--update-built-catalog <folder>`.
 Upload both installers, both portable ZIPs, the dependency-source ZIP,
 `update-manifest.json` and `SHA256SUMS.txt` together only after approval.
 
-Simulated catalog checks validate canonical URLs and integrity failures without
-network access. They do not establish live public delivery. Once publication
-and public distribution are approved, verify unauthenticated release metadata,
-GitHub SHA-256 asset digests and an actual download from the chosen location.
-Legacy-install compatibility is not a launch gate for this pre-release move.
+After publication, verify that the release metadata and assets are accessible
+without authentication. Compare the GitHub SHA-256 digests with the final
+checksums and verify an actual download. Simulated catalog checks alone cannot
+establish live delivery.
 
 ## Publish only after approval
 
-The [1.0.0 release-note draft](release-notes-1.0.0.md) describes the download
-choices, first-run setup and known limitations. Keep its draft status until
-the release gates are complete. The [troubleshooting guide](troubleshooting.md)
+Use the [original 1.0.0 draft](release-notes-1.0.0.md) as a reference for
+download choices, first-run setup and known limitations. Update the version,
+asset names and behaviour for the new release. The [troubleshooting guide](troubleshooting.md)
 covers capture, speech, monitoring, setup and retained update logs.
 
 The updater's full suite, four built-asset catalog checks and Candidate 29
@@ -763,11 +741,11 @@ installer builds passed. Candidate 21's fresh Sandbox results remain the recorde
 installed/portable qualification; a fresh Candidate 22 guest run was not repeated
 for this confirmation-only change.
 
-Resolve every blocker, record the tested operating system and package hashes, and prepare release notes with the download choices and known limitations. Then obtain approval to tag and publish `v1.0.0`. Building an installer is not authorization to publish it.
+Resolve every blocker, record the tested operating system and package hashes, and prepare release notes with download choices and known limitations. Obtain approval for the matching `v<major>.<minor>.<patch>` tag and GitHub release before publishing.
 
 The repository's Sponsors link is [Mark-A-Richardson on GitHub Sponsors](https://github.com/sponsors/Mark-A-Richardson). Release notes may include a short optional-support link; donations do not unlock features.
 
-## Pre-launch follow-ups
+## Follow-ups
 
-- Review the [latest updater qualification](updater-qualification-20261030.md), including its retained Windows consent crash/retry and coverage limits. Live public-asset delivery needs approved published assets; no temporary release was uploaded to manufacture coverage. Rebuild final packages and qualify their exact bytes before publication.
-- Add contribution and bug-reporting guidance once the maintainer has chosen a strategy shared across their projects. The current roadmap already describes useful reproduction details, but is not a contribution policy.
+- Review the [updater qualification](updater-qualification-20261030.md) and record any new evidence for public downloads, supported Windows versions, display scaling and recovery after interruption.
+- Check the [supported applications](../README.md#supported-applications) against the release build and include any compatibility changes in the release notes.

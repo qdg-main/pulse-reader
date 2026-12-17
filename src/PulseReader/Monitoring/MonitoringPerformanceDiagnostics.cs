@@ -6,7 +6,7 @@ namespace PulseReader.Monitoring;
 
 internal sealed class MonitoringPerformanceDiagnostics : IDisposable
 {
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
     private readonly Lock _gate = new();
     private readonly BoundedDiagnosticWriter _writer;
     private readonly System.Threading.Timer? _timer;

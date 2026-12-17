@@ -62,7 +62,7 @@ internal static class CompletedResponseAlignment
         // A complete trailing run of at least two exact units anchors it.
         // A single substantial sentence has a stricter final-opening check.
         finalOffset = 0;
-        if (draft.Count < 2 || final.Count < 2 || draft[0].Trim() == final[0].Trim()
+        if (draft.Count < 2 || final.Count == 0 || draft[0].Trim() == final[0].Trim()
             || HasRewrittenOpening(draft, final)) return 0;
         var before = draft.Select(unit => unit.Trim()).ToArray();
         var after = final.Select(unit => unit.Trim()).ToArray();
@@ -85,8 +85,8 @@ internal static class CompletedResponseAlignment
             }
         }
         if (bestDraftOffset >= 0) return bestDraftOffset;
-        // Sometimes completion arrives after only the first final sentence
-        // streamed. Require that exact, complete sentence at both boundaries,
+        // The opening can also be the entire final answer. Require that
+        // exact, complete sentence at both boundaries,
         // with no repeated occurrences that could make its position ambiguous.
         // Callers also require the same known response identity. Short phrases,
         // middle-of-answer matches and inserted introductions need more evidence.

@@ -1,6 +1,6 @@
 # Project roadmap
 
-The current feature set is sufficient for the first release. The focus is everyday testing, repeatable bug fixes, and preparing a distributable build. This checklist is not a release schedule.
+[Pulse Reader 1.0.0](https://github.com/qdg-main/pulse-reader/releases/tag/v1.0.0) is available for Windows. The current focus is testing selection capture, window monitoring and speech playback in everyday use.
 
 ## Completed foundation
 
@@ -15,37 +15,28 @@ The current feature set is sufficient for the first release. The focus is everyd
 - [x] Benchmark and integrate an optional local context classifier for approved pronunciations
 - [x] Add UI Automation text capture fallback
 - [x] Add optional window-monitoring mode
+- [x] Scope monitoring to identifiable conversations and preserve queued replies across follow-up questions
+- [x] Follow rolling chat lists and keep separate posts with similar wording intact
 
 ## Testing and release readiness
 
-The release-readiness branch was merged and pushed to `main` at `f9cd005`,
-targeting version 1.0.0. First-run setup, optional-model downloads, both
-installer/portable package variants, and the reviewed notices/runtime-consent
-route are implemented. The updater is implemented for version 1.0.0;
-Candidate 29 passed the full suite, all four built-asset
-catalog checks and actual self-contained helper/per-user installer and retained
-portable recovery checks. Candidate 31's controlled app-context UI flows also
-passed, and the maintainer approved their screenshot walkthrough on 30 October
-2026. Update-specific cancellation wording is fixed in source. The
-[30 October follow-up](updater-qualification-20261030.md) passed live
-framework-dependent routes, shipping startup, pointer cancellation and
-self-contained all-users UAC with a different administrator, after a retained
-Windows consent crash/retry. Published asset delivery and broader
-platform/power-loss coverage remain limited. Remaining package acceptance and
-publication approval are still required. See [release preparation](releasing.md)
-for the current gates and [updating](updating.md) for the implemented behaviour.
+Use the [window monitoring guide](configuration.md#window-monitoring) to check
+the expected behaviour in each application. Test the final installer and
+portable packages separately from the local Release build. The
+[updater qualification record](updater-qualification-20261030.md) documents
+previous coverage and limitations.
 
 - [ ] Exercise the Release build in everyday use, including selection capture, playback navigation, window monitoring, and switching applications or conversations
 - [ ] Resolve repeatable issues found during testing, with regression tests and listening checks where needed
 - [ ] Test the published Windows x64 build in a clean user profile, including first-run model download, interrupted-download recovery, and later offline use
 - [ ] Verify saved settings, hotkey registration, and enabling or disabling start-with-Windows from the intended release location
-- [x] Prepare all four Candidate 30 packages and a [1.0.0 release-note draft](release-notes-1.0.0.md) with download choices and known limitations; publication remains gated
+- [x] Publish version 1.0.0 with installer and portable downloads
 - [x] Implement package-flavour-preserving stable release checks and a tray-menu Update action
 - [x] Qualify Candidate 29's self-contained copied helper, per-user installer success/failure relaunch and interrupted portable recovery in disposable Windows guests
 - [x] Qualify Candidate 31's controlled updater UI flows and obtain maintainer approval of the screenshot walkthrough
 - [x] Qualify framework-dependent portable/per-user updates, shipping startup, actual pointer cancellation and self-contained all-users UAC with a different administrator; retain failed-attempt evidence
-- [ ] Qualify live public-asset delivery once approved assets exist, and review or accept remaining platform/DPI/power-loss limits
-- [ ] Add contribution and bug-reporting guidance after the shared project strategy is chosen
+- [ ] Verify the [update path](updating.md) from the published version to the next stable release, including download and recovery
+- [x] Explain [how to request or contribute application support](../README.md#request-or-contribute-support-for-another-application)
 
 Use the [build, test, and publish guide](development.md) for commands. These release checks remain open even where development-build tests have passed.
 

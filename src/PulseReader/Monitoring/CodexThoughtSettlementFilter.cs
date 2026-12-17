@@ -201,7 +201,7 @@ internal sealed class CodexThoughtSettlementFilter
         for (var index = 0; index < units.Count; index++)
         {
             var text = units[index];
-            var hash = _fingerprinter.Create(text).Hash;
+            var hash = _fingerprinter.CreateTextHash(text);
             var occurrence = occurrences.GetValueOrDefault(hash) + 1;
             occurrences[hash] = occurrence;
             var echoHash = EchoHash(text);

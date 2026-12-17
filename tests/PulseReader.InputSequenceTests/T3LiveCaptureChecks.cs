@@ -4,7 +4,7 @@ using UIA = Interop.UIAutomationClient;
 
 internal static class T3LiveCaptureChecks
 {
-    internal static void Inspect(IntPtr window)
+    internal static string Inspect(IntPtr window)
     {
         var automation = (UIA.IUIAutomation)new UIA.CUIAutomation8();
         var source = automation.ElementFromHandle(window);
@@ -12,7 +12,8 @@ internal static class T3LiveCaptureChecks
         var adapter = new T3ConversationAdapter();
         var watch = Stopwatch.StartNew();
         var stages = new HashSet<string>(StringComparer.Ordinal);
-        var snapshot = WindowTextSnapshotReader.Read(automation, source, new WindowTextFingerprinter(),
+        using var fingerprints = new WindowTextFingerprinter();
+        var snapshot = WindowTextSnapshotReader.Read(automation, source, fingerprints,
             capture: new MonitoringCaptureContext(reportStage: stage => stages.Add(stage)), t3Conversation: adapter);
         if (!adapter.IsRecognized || snapshot.Context?.ViewKey.StartsWith("t3:", StringComparison.Ordinal) != true
             || snapshot.Blocks.Count == 0)
@@ -21,6 +22,7 @@ internal static class T3LiveCaptureChecks
         Console.WriteLine($"PASS: live T3 transcript; {snapshot.Blocks.Count} blocks, "
             + $"{snapshot.Blocks.Sum(block => block.Text.Length)} characters, "
             + $"final={snapshot.Blocks.Any(block => block.IsFinalResponse)}; {watch.ElapsedMilliseconds} ms. {markers}");
+        return snapshot.Context.ViewKey;
     }
 
     private static string FindT3ScrollMarkers(this UIA.IUIAutomation automation, UIA.IUIAutomationElement source)

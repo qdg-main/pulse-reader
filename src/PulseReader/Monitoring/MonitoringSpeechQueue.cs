@@ -33,11 +33,13 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     private readonly WindowTextFingerprinter _fingerprinter = new();
     private readonly Queue<MonitoringSpeechItem> _manualItems = new();
     private readonly Queue<MonitoringSpeechItem> _monitoredItems = new();
-    private readonly SemaphoreSlim _itemAvailable = new(0);
+    // Signals mean "recheck the queue", not one permit per sentence.
+    private readonly SemaphoreSlim _itemAvailable = new(0, 1);
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _worker;
     private MonitoringSpeechItem? _currentItem;
     private bool _currentItemHasStartedPlayback;
+    private bool _completionReported;
     private MonitoringSpeechItem? _parkedMonitoringItem;
     private MonitoringSpeechItem? _yieldedForManual;
     private MonitoringSpeechItem? _supersededMonitoringItem;
@@ -120,19 +122,19 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     }
 
     public void EnqueueMonitoredText(string text, bool isDiscreteMessage = false, SpeechRequest? speechRequest = null,
-        Action? playbackFinished = null) =>
+        Action? playbackFinished = null, long playbackTurn = 0) =>
         Enqueue(text, MonitoringSpeechItemKind.Monitored, isDiscreteMessage: isDiscreteMessage, speechRequest: speechRequest,
-            playbackFinished: playbackFinished);
+            playbackFinished: playbackFinished, playbackTurn: playbackTurn);
 
-    public void EnqueueCompletedResponse(string text) =>
+    public void EnqueueCompletedResponse(string text, long playbackTurn = 0) =>
         Enqueue(
             text,
             MonitoringSpeechItemKind.Monitored,
-            discardPendingMonitoring: true);
+            discardPendingMonitoring: true, isDiscreteMessage: true, playbackTurn: playbackTurn);
 
     public void ReconcileCompletedResponse(IReadOnlyList<string> draftUnits, IReadOnlyList<string> finalUnits,
         IReadOnlyList<int>? publishedDraftIndices = null, int draftPrefixOffset = 0, int finalPrefixOffset = 0,
-        (int DraftOffset, int Length)? earlierOpening = null)
+        (int DraftOffset, int Length)? earlierOpening = null, long playbackTurn = 0)
     {
         ArgumentNullException.ThrowIfNull(draftUnits);
         ArgumentNullException.ThrowIfNull(finalUnits);
@@ -156,10 +158,10 @@ internal sealed class MonitoringSpeechQueue : IDisposable
             // in reverse order, to keep each repeated sentence's draft position.
             var outstanding = new List<MonitoringSpeechItem>();
             if (_currentItem is { Kind: MonitoringSpeechItemKind.Monitored } current
-                && CanPlayLocked(current)) outstanding.Add(current);
-            if (_parkedMonitoringItem is { Kind: MonitoringSpeechItemKind.Monitored } parked)
+                && current.PlaybackTurn == playbackTurn && CanPlayLocked(current)) outstanding.Add(current);
+            if (_parkedMonitoringItem is { Kind: MonitoringSpeechItemKind.Monitored } parked && parked.PlaybackTurn == playbackTurn)
                 outstanding.Add(parked);
-            outstanding.AddRange(_monitoredItems);
+            outstanding.AddRange(_monitoredItems.Where(item => item.PlaybackTurn == playbackTurn));
             var positions = new Dictionary<MonitoringSpeechItem, int>(ReferenceEqualityComparer.Instance);
             var draftPositions = new Dictionary<string, Stack<int>>(StringComparer.Ordinal);
             // A completed body can include occurrences suppressed by the
@@ -215,8 +217,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     retained.Insert(0, preparingPrefix with { });
                 }
             }
-            _monitoredItems.Clear();
-            _monitoredQueueCharacters = 0;
+            RemovePendingTurnLocked(playbackTurn);
             var now = Stopwatch.GetTimestamp();
             // A copied opening before the retained suffix can already be
             // audible. Unread units are queued once in their final order.
@@ -232,17 +233,18 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 if (string.IsNullOrWhiteSpace(unit)) continue;
                 var text = unit.Trim();
                 if (_monitoredQueueCharacters + text.Length > MaximumMonitoredQueueCharacters) { capacityReached = true; continue; }
-                _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored, now, now, _contextGeneration));
+                _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored,
+                    now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                 _monitoredQueueCharacters += text.Length;
             }
             if (unreadOpening)
             {
                 var opening = finalUnits[0].Trim();
-                if (opening.Length > MaximumMonitoredQueueCharacters) capacityReached = true;
+                if (_monitoredQueueCharacters + opening.Length > MaximumMonitoredQueueCharacters) capacityReached = true;
                 else
                 {
                     _monitoredItems.Enqueue(new MonitoringSpeechItem(opening, MonitoringSpeechItemKind.Monitored,
-                        now, now, _contextGeneration));
+                        now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                     _monitoredQueueCharacters += opening.Length;
                 }
             }
@@ -253,11 +255,11 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     capacityReached = true;
                     continue;
                 }
-                _monitoredItems.Enqueue(item);
+                _monitoredItems.Enqueue(item with { IsDiscreteMessage = true });
                 _monitoredQueueCharacters += item.Text.Length;
             }
 
-            if (_parkedMonitoringItem is { } parkedItem
+            if (_parkedMonitoringItem is { } parkedItem && parkedItem.PlaybackTurn == playbackTurn
                 && (!positions.TryGetValue(parkedItem, out var parkedIndex) || parkedIndex < draftPrefixOffset || parkedIndex >= draftPrefixOffset + commonPrefix
                     || (unreadOpening && parkedIndex == 0)))
                 _parkedMonitoringItem = null;
@@ -284,7 +286,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     continue;
                 }
                 _monitoredItems.Enqueue(new MonitoringSpeechItem(text, MonitoringSpeechItemKind.Monitored,
-                    now, now, _contextGeneration));
+                    now, now, _contextGeneration, IsDiscreteMessage: true, PlaybackTurn: playbackTurn));
                 _monitoredQueueCharacters += text.Length;
             }
         }
@@ -362,7 +364,15 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     public void StopCurrentSpeech()
     {
         if (TryStopManualPlayback()) return;
-        _speech.Stop();
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            // Invalidate even a dequeued item that hasn't reached the backend
+            // yet. A late start must not count as completion or revive speech.
+            if (_currentItem is { Kind: not MonitoringSpeechItemKind.Manual } current)
+                _supersededMonitoringItem = current;
+            _speech.Stop();
+        }
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -389,6 +399,19 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    // A final replaces its own provisional speech. Earlier turns can still
+    // be waiting behind playback, manual reading or an explicit pause.
+    private void RemovePendingTurnLocked(long turn)
+    {
+        var count = _monitoredItems.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var item = _monitoredItems.Dequeue();
+            if (item.PlaybackTurn == turn) _monitoredQueueCharacters -= item.Text.Length;
+            else _monitoredItems.Enqueue(item);
+        }
+    }
+
     private void Enqueue(
         string text,
         MonitoringSpeechItemKind kind,
@@ -396,7 +419,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         bool isDiscreteMessage = false,
         SpeechRequest? speechRequest = null,
         PlaybackIslandPlacement? manualPlacement = null,
-        Action? playbackFinished = null)
+        Action? playbackFinished = null, long playbackTurn = 0)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -413,9 +436,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
 
             if (discardPendingMonitoring)
             {
-                _monitoredItems.Clear();
-                _parkedMonitoringItem = null;
-                _monitoredQueueCharacters = 0;
+                RemovePendingTurnLocked(playbackTurn);
+                if (_parkedMonitoringItem?.PlaybackTurn == playbackTurn) _parkedMonitoringItem = null;
             }
 
             var enqueuedAt = Stopwatch.GetTimestamp();
@@ -432,10 +454,12 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                     ? enqueuedAt + ToStopwatchTicks(InitialMonitoringDelay)
                     : enqueuedAt,
                 _contextGeneration, IsDiscreteMessage: isDiscreteMessage, SpeechRequest: speechRequest,
-                PlaybackFinished: playbackFinished,
+                PlaybackFinished: playbackFinished, PlaybackTurn: playbackTurn,
                 ManualGeneration: _manualGeneration, ManualPlacement: manualPlacement);
             if (kind == MonitoringSpeechItemKind.Monitored)
             {
+                // Only streaming drafts can supersede one another by word
+                // overlap. A final revision has explicit positions above.
                 if (!isDiscreteMessage) item = RemoveSupersededMonitoredItemsLocked(item);
                 if (_monitoredQueueCharacters + item.Text.Length
                     > MaximumMonitoredQueueCharacters)
@@ -452,7 +476,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
             {
                 _manualItems.Enqueue(item);
                 if (_paused && _currentItem is { Kind: not MonitoringSpeechItemKind.Manual } current
-                    && !ReferenceEquals(current, _yieldedForManual))
+                    && CanPlayLocked(current))
                 {
                     // An already-paused sentence cannot reach the usual unit
                     // boundary. Park it for explicit monitor resume instead.
@@ -484,7 +508,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         var retained = new List<MonitoringSpeechItem>(_monitoredItems.Count);
         while (_monitoredItems.TryDequeue(out var pending))
         {
-            if (!pending.IsDiscreteMessage && Stopwatch.GetElapsedTime(
+            if (pending.PlaybackTurn == replacement.PlaybackTurn && !pending.IsDiscreteMessage && Stopwatch.GetElapsedTime(
                     pending.EnqueuedAtTimestamp,
                     replacement.EnqueuedAtTimestamp) <= PendingRedrawLifetime
                 && IsSubstantialRedraw(pending.Text, replacement.Text))
@@ -589,6 +613,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 var result = start is null ? SpeechStartResult.CanceledResult : await start;
                 lock (_stateLock)
                 {
+                    if (_disposed) return;
                     if (!CanPlayLocked(item))
                     {
                         if (result.Started) _speech.Stop();
@@ -605,7 +630,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
 
                 lock (_stateLock)
                 {
-                    if (result.Started && CanPlayLocked(item)) item.PlaybackFinished?.Invoke();
+                    if (result.Started && CanPlayLocked(item)) ReportCompletionLocked(item);
+                    _completionReported = false;
                     _currentItem = null;
                     _currentItemHasStartedPlayback = false;
                     _yieldedForManual = null;
@@ -688,29 +714,9 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 }
             }
 
-            await WaitForQueueChangeOrDelayAsync(monitoredDelay, cancellationToken);
+            await _itemAvailable.WaitAsync(
+                TimeSpan.FromMilliseconds(Math.Ceiling(monitoredDelay.TotalMilliseconds)), cancellationToken);
         }
-    }
-
-    private async Task WaitForQueueChangeOrDelayAsync(
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken);
-        var queueChanged = _itemAvailable.WaitAsync(waitCancellation.Token);
-        var delayElapsed = Task.Delay(delay, waitCancellation.Token);
-        await Task.WhenAny(queueChanged, delayElapsed);
-        waitCancellation.Cancel();
-        try
-        {
-            await Task.WhenAll(queueChanged, delayElapsed);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static long ToStopwatchTicks(TimeSpan duration) =>
@@ -755,6 +761,13 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         }
     }
 
+    private void ReportCompletionLocked(MonitoringSpeechItem item)
+    {
+        if (_completionReported || _speech.LastOutcome != PlaybackOutcome.Completed) return;
+        _completionReported = true;
+        item.PlaybackFinished?.Invoke();
+    }
+
     private void OnSpeechStateChanged(object? sender, EventArgs eventArgs)
     {
         var shouldPause = false;
@@ -766,7 +779,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 if (_speech.State is SpeechPlaybackState.Speaking or SpeechPlaybackState.Paused)
                     _currentItemHasStartedPlayback = true;
                 else if (_currentItemHasStartedPlayback && _speech.State == SpeechPlaybackState.Idle)
-                    item.PlaybackFinished?.Invoke();
+                    ReportCompletionLocked(item);
             }
             shouldStop = !_disposed && _currentItem is { } current
                 && !CanPlayLocked(current)
@@ -805,7 +818,10 @@ internal sealed class MonitoringSpeechQueue : IDisposable
     {
         try
         {
-            _itemAvailable.Release();
+            lock (_stateLock)
+            {
+                if (!_disposed && _itemAvailable.CurrentCount == 0) _itemAvailable.Release();
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -858,7 +874,7 @@ internal sealed class MonitoringSpeechQueue : IDisposable
         string ThinkingTurnKey = "", long ThinkingVersion = 0, int ThinkingIndex = -1,
         bool IsDiscreteMessage = false, SpeechRequest? SpeechRequest = null,
         long ManualGeneration = 0, PlaybackIslandPlacement? ManualPlacement = null,
-        Action? PlaybackFinished = null);
+        Action? PlaybackFinished = null, long PlaybackTurn = 0);
 }
 
 internal sealed class MonitoringSpeechResultEventArgs(

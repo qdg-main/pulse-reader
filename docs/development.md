@@ -28,7 +28,7 @@ Pulse Reader permits one running instance per Windows session. A second launch d
 
 ## Selection capture
 
-Pulse Reader first asks a standard Windows editor control to copy its selection directly. Custom controls fall back to a normal `Ctrl+C` operation. The capture service snapshots regular clipboard formats before copying and tracks the Windows clipboard sequence number throughout the transaction. It refuses to clear a snapshot that has already gone stale and does not restore over clipboard content copied by the user or another application while capture is in progress. A partial snapshot remains usable, but Pulse Reader reports that application-specific formats may not have survived. The keyboard fallback runs only when the direct copy leaves the clipboard unchanged.
+Pulse Reader first asks a standard Windows editor control to copy its selection directly. Custom controls fall back to a normal `Ctrl+C` operation. The capture service snapshots regular clipboard formats before copying and tracks the Windows clipboard sequence number throughout the transaction. It refuses to clear a snapshot that has already gone stale and does not restore over clipboard content copied by the user or another application while capture is in progress. A partial snapshot remains usable, but Pulse Reader reports that application-specific formats may not have survived. The keyboard fallback also requires the original window to remain in the foreground. Shutdown waits for the initial monitoring selection and regular clipboard transactions to finish restoring their snapshots.
 
 If those copy paths return no text, or the clipboard is busy without being superseded, Pulse Reader tries the selected control's Windows UI Automation `TextPattern`. Automation calls run away from the tray UI thread and have a 500 ms caller timeout. Only one provider read may remain active, so a hung third-party provider cannot accumulate background work. The original source window must remain active before and after the read. A clipboard sequence superseded by the user or another window disables this fallback for that capture.
 
@@ -38,6 +38,10 @@ The keyboard-copy fallback releases sampled modifiers without pressing them agai
 
 Run `--manual-monitoring-checks` for manual-selection hotkey routing, queue cancellation before and during preparation, late completion rejection, monitoring pause isolation, and the control island's temporary position handoff. Manual queue items carry their source placement and a cancellation generation separately from the monitored view generation; changing a monitored thread does not cancel a manual selection from another window.
 
+T3 Code monitoring binds to one visible timeline and checks the thread route before and after capture. Both ordinary UUIDs and the URL-escaped `mcp:launch:` ID with a 64-character lowercase hex suffix are supported. A verified sender card marks a prompt boundary. Its label and body stay out of speech. A new prompt in the same chat seals a pending final before the next response begins. Confirmed replies retain their place in the queue while revisions replace only their own turn. Changing chats still clears pending monitored speech.
+
+Run `--t3-monitoring-checks` and `--completed-revision-checks` for deterministic coverage. For a live test, display one dedicated T3 conversation with an existing answer at the bottom. Run `--t3-scope-check <HWND>` first. Then run `--t3-playback-check <HWND> <corpus-file>` with one exact synthetic sentence per line. After READY, have the assistant produce those sentences in order within 100 seconds. Try a second prompt queued while the first generates, then one arriving during speech. The probe runs the monitor, queue and local Kokoro engine with zero volume. It rejects unexpected text before synthesis and checks sentence order, completion and the final response state. Use `--t3-return-check` with the same arguments to switch away and back, waiting for each stable view before requesting the reply. Debug runs write fingerprint and performance logs next to the corpus, so keep it in ignored test storage.
+
 Discord suppresses submitted-message echoes using the observed message composer, including fast focused-editor samples. It matches the composer's complete word sequence to a new message body after the composer clears, so custom server nicknames do not affect matching. Matching is single-use, expires after five seconds, and resets on conversation changes or an unavailable/ambiguous composer. Only salted fingerprints are retained. Display-name equality alone never suppresses a post. This remains a heuristic: a draft sent entirely between samples may be missed, while manually clearing a draft followed immediately by another person's identical post can be indistinguishable from sending it.
 
 For Discord authors, only the username control supplies spoken text. Consecutive posts inherit that clean name from their message group. A bounded, channel-scoped lookup retains verified names when headers are virtualized; the combined author-and-badge accessibility label is only a lookup key, never speech. An unresolved author is withheld rather than guessed. Badge wording is not removed from genuine message bodies.
@@ -46,9 +50,19 @@ Discord uses a separate, discrete-message path. The adapter accepts one visible 
 
 Discord posts settle for 700 ms and are tracked by message ID rather than text similarity. Edits and redraws do not replay posts; distinct identical posts remain distinct. After echo suppression, bodies use the same reading-unit analyzer as selected text, with the author prefixed only to the first unit. Manual selections can interrupt at a unit boundary and then return to the remaining post. The baseline uses Discord's documented snowflake timestamp to reject older history loaded by scrolling. Channel changes discard pending old-context speech and silently baseline the destination. Attachment-only posts are silent. User listening tests passed for channels, threads, DMs, and voice-channel text panels, including own-message suppression. Empty-channel identity and first arrival have regression coverage and the document route was verified against a populated channel; live empty-channel arrival and other languages still need validation. Run `--discord-checks` for deterministic tests or `--discord-live-check <HWND>` for a 25-second read-only arrival check; these checks do not send Discord messages or save chat text.
 
-Generic document fallback rejects editable or hidden documents and editable ancestors. Whole-document ranges containing editable descendants are withheld because their text cannot be safely separated. The native `--document-fallback-checks` fixture verifies that drafts and subsequent typing stay silent while read-only document text remains available.
+MonitoringCaptureRouter keeps the source process and adapters for one attachment. Known applications stay silent when their landmarks disappear. GenericFeedAdapter recognises a single visible ARIA log, ARIA feed containing articles, or UI Automation list explicitly named "Chat messages" or "Conversation messages". Crossing a sidebar or complementary region requires one of those labels on the conversation or an enclosing group inside that boundary. The reader checks the feed identity and nearest scrollable viewport before and after capture.
 
-Discord attribution stays separate from the message body through the speech queue and backend controller. Deterministic formatting runs once on the whole body before it is split; requests retain prepared unit kinds, speech text, and pauses, with locally rebased source ranges and navigation indexes. Silent structural units, such as table separator rows, are not queued. Kokoro adds the author to the first retained unit without reparsing the body. This preserves table and quotation context and prevents names from breaking leading JSON, code fences, or list markers. Windows speech and fallback retain the original author-and-body text of each retained unit. The `--kokoro-playback-lifecycle` checks also cover navigation on both sides of final-segment completion: the audio player must accept a new generation before the session changes state, and completed audio output is released before idle is reported.
+For a structured chat, the raw UI Automation view must expose one `chat-messages` group and one visible scrollable group within it at the bottom. The reader caches only that viewport, even when the chat sits inside a frame. A single list must contain at least two sibling rows with distinct `author-name` and `message` fields. Only the message subtree contributes text. Hidden rows at attachment count as history. Newly appended rows that start below the viewport wait for visibility and the same continuity checks as other feeds.
+
+An unchanged list can append messages or extend its last row. At the verified bottom, the list can also drop leading rows if at least two unchanged rows still connect the old and new views in order. A partially clipped first row can retain its known text when two further rows match. Returning history, ambiguous overlap and reordering require a silent baseline. The limits are 512 rows and 100,000 characters per snapshot. Automatic capture never falls back to whole document ranges.
+
+The generic reader tracks the 20,000 most recently hidden or removed identities and refreshes rows that remain mounted. It keeps the last confirmed viewport as the baseline when older identities expire. Each confirmed row is independent, so repeated posts and shared openings survive through playback. A single row can still grow, and an unchanged row produces no speech.
+
+The queue uses word overlap to replace pending streaming drafts. Confirmed final sentences and discrete chat posts bypass this heuristic. Later revisions of a final use the positions of the previously published sentences. In T3, returning from a same-thread scroll or an image preview preserves the previous final's playback turn until the next handoff.
+
+Run `--reader-reliability-checks` for settings recovery, cancelled initialization, clipboard focus changes, feed boundaries, deadlines and completion accounting. Use `--window-monitoring-passive-smoke` for Windows feed, sidebar and ambiguity checks without requesting focus. Run `--window-monitoring-smoke` separately with the synthetic fixture in the foreground to exercise a real Windows accessibility list. The fixture changes its own selection and checks draft suppression. The automated checks do not establish compatibility with a new application version.
+
+Discord attribution stays separate from the message body through the speech queue and backend controller. Deterministic formatting runs once on the whole body before it is split; requests retain prepared unit kinds, speech text, and pauses, with locally rebased source ranges and navigation indexes. Silent structural units, such as table separator rows, are not queued. Kokoro adds the author to the first retained unit without reparsing the body. This preserves table and quotation context and prevents names from breaking leading JSON, code fences, or list markers. Windows speech and fallback use the same prepared body and author prefix. The `--kokoro-playback-lifecycle` checks also cover navigation on both sides of final-segment completion: the audio player must accept a new generation before the session changes state, and completed audio output is released before idle is reported.
 
 A held hotkey attaches a background UI Automation session to the original top-level window. The monitor subscribes to structure, name, text, live-region, and asynchronous-content events and also takes a bounded watchdog snapshot every two seconds. The initial snapshot is a baseline. Later snapshots are compared by runtime ID and text so provider redraws do not replay unchanged content. Descendants are intentionally scoped by the source UI Automation tree rather than process ID because Chromium and Electron can expose hosted text from a different process.
 
@@ -68,7 +82,25 @@ Text nodes inside editable accessibility controls are excluded, including browse
 
 Appended output is accumulated until a complete sentence is available; an incomplete generic fragment is released after 700 ms without further changes. Codex working updates wait three seconds per completed sentence before publication. Later tokens do not restart an unchanged sentence's timer; a rewrite replaces a pending version rather than speaking both. Final answers and other applications retain their existing timing. Together with the playback startup buffer, the initial Codex thought typically waits about four seconds. Run `--thought-settlement-checks` for deterministic settlement and session-integration coverage. Monitoring speech uses a unit queue so pause can buffer arrivals and a manually selected passage from another window can take priority after the current unit. A 100,000-character unread-queue limit pauses playback and warns the user. Closing the source, using the monitoring bar's stop control, or choosing **Stop monitoring** from the tray disposes the watcher without blocking the tray UI thread.
 
-For a bounded accessibility-structure investigation, use a Debug build and launch it with `--monitor-diagnostics <path>`. This developer-only mode is compiled out of Release builds. It records control types, roles, bounds, change classifications, and salted fingerprints to a JSON Lines file. It never writes observed text or automation identifiers. The random salt is held only for that process, allowing identical or split text to be correlated within one diagnostic run without creating reusable text hashes. Signal counts are aggregated into the next snapshot, and unchanged accessibility nodes are omitted, to keep high-frequency providers from producing oversized logs.
+### Monitoring diagnostics
+
+For extended listening tests, build a separate copy with Release optimisations
+and diagnostic logging enabled. The ordinary Release build excludes logging.
+Exit the running reader from the tray before starting the diagnostic copy.
+Both builds share settings, models and the single-instance check.
+
+```powershell
+dotnet build src/PulseReader/PulseReader.csproj -c Release --artifacts-path artifacts/reader-diagnostics -p:PulseReaderDiagnostics=true
+& ./artifacts/reader-diagnostics/bin/PulseReader/release/PulseReader.exe --monitor-performance-only
+```
+
+Look for the **Monitoring diagnostics enabled** notification, then attach as
+usual. Without a path, each launch creates a timestamped log in
+`%LOCALAPPDATA%\PulseReader\Diagnostics`. Note the approximate local time and
+the application if a problem occurs. Keep the files from that run together.
+Rotation limits apply per launch. Delete old runs when the investigation ends.
+
+For a bounded accessibility-structure investigation, use a Debug build and launch it with `--monitor-diagnostics <path>`. It records control types, roles, bounds, change classifications, and salted fingerprints to a JSON Lines file. It never writes observed text or automation identifiers. The random salt is held only for that process, allowing identical or split text to be correlated within one diagnostic run without creating reusable text hashes. Signal counts are aggregated into the next snapshot, and unchanged accessibility nodes are omitted, to keep high-frequency providers from producing oversized logs.
 
 Diagnostic runs also write `<path>.performance.jsonl` every five seconds. Samples
 include capture/processing/logging stage timings, event counts, snapshot sizes,
@@ -93,11 +125,12 @@ disables that writer without stopping monitoring. Run
 and post-detach sampling checks. These diagnostics measure behaviour; they do
 not change capture frequency, settlement or pronunciation.
 
-For a low-overhead capture investigation, launch Debug with
-`--monitor-performance-only <path>` instead. This retains numeric metrics and
-salted text/publication fingerprints but does not request detailed structural
-observations. Capture stage labels distinguish application detection, visible
-and conversation enumeration, element/ancestor inspection and response activity.
+The compact `--monitor-performance-only` mode keeps numeric metrics, salted
+fingerprints of changed text and speech units, and T3 prompt and capture
+transitions. It skips unchanged T3 polls and omits individual word hashes,
+line details and structural observations. Match published units to speech
+start results within a run. A successful start alone cannot prove completion.
+The extra hashing and disk writes can affect timing.
 
 Monitoring startup has an eight-second deadline. A timeout or caller
 cancellation invalidates startup and is checked between capture phases, nodes
@@ -110,19 +143,7 @@ synchronous provider call cannot be forcibly interrupted by token cancellation.
 cancellation and retry admission using a blocked synthetic provider without
 querying another application.
 
-Codex document wrappers are confirmed by a visible transcript landmark within
-that document, using the same class-token validation as conversation capture.
-For these wrappers, monitoring still checks explicit Edit/password controls and
-writable ValuePattern support, but skips the document-wide TextPattern read-only
-attribute. The native
-[attribute API](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextrange-getattributevalue)
-evaluates the entire range, including hidden text. In a recorded failing thread,
-this query alone took 16.6 seconds; repeated scans also prevented useful speech
-capture. Nested editors and generic documents retain their own editability checks.
-Recognition is not inferred from the executable name or title and is cached only
-for the current snapshot's element inspection. Run `--monitoring-document-checks`
-for the policy and synthetic writable/read-only document regressions. A successful
-test does not establish that every future Codex layout exposes the same landmarks.
+Automatic monitoring excludes unscoped documents. The generic and Codex readers check cached editability metadata inside the selected area and skip embedded documents. A separate focused-editor probe can fingerprint drafts for echo suppression without scanning other editors. Run `--monitoring-document-checks` for the document, overlay and scoped transcript tests.
 
 Codex capture first discovers visible transcript and dialog landmarks using only
 cached structural metadata. It then reads text only beneath the unique selected
@@ -141,8 +162,7 @@ arrays; managed ancestor paths supply the existing context filters without
 live parent walks, per-ancestor cache requests or TextPattern range queries.
 Each snapshot gets a new tree, bounded to 20,000 parsed nodes, 128 levels and
 2,000,000 text characters. Explicit editors, passwords, writable/unknown value
-metadata and embedded documents are excluded; generic applications retain their
-existing editability checks. Mounted transcript content below the viewport stays
+metadata and embedded documents are excluded. Mounted transcript content below the viewport stays
 eligible. The bulk provider request itself remains synchronous and cannot be
 interrupted mid-call. `--monitoring-document-checks` covers local cached frames;
 `--codex-scope-check <window-handle>` is an explicit live check that also rejects
@@ -154,20 +174,34 @@ moving the client to another process cannot guarantee an unresponsive provider
 will leave its own UI responsive. The startup deadline and capture gate contain
 Pulse Reader's retries, not the duration of a native call already in progress.
 
-Ancestor classification fetches type, class, role, automation ID, password,
-visibility and ARIA properties in one element-scoped cache request, then applies
-the existing filters to those local values. The cache is discarded each snapshot;
-text ranges and the composer are not cached across captures. This follows the
-[UI Automation bulk-fetching model](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-cachingforclients)
-and removes repeated remote property reads without increasing the startup deadline.
+### Adding an application integration
 
-The same request caches ValuePattern/TextPattern availability and ValuePattern's
-read-only flag. Unsupported patterns are not requested live. A supported cached
-writable value still excludes that control; available text patterns retain the
-range-level check where required. Unknown or unsupported cache values fall back
-to the existing live check rather than being assumed read-only. No input values
-or document text are added to the metadata cache. These facts are refreshed with
-each snapshot, including after editor read-only state changes.
+Contributions are welcome through [pull requests](https://github.com/qdg-main/pulse-reader/pulls).
+To suggest an app or discuss a layout before writing code, see
+[application requests](../README.md#request-or-contribute-support-for-another-application).
+
+1. Try the generic reader first. Check whether Windows UI Automation exposes
+   one reliable conversation, stable message identities and a way to tell when
+   the user is viewing the newest messages.
+2. If the app needs custom handling, add an adapter under
+   [Monitoring](../src/PulseReader/Monitoring/) and connect it through
+   [MonitoringCaptureRouter](../src/PulseReader/Monitoring/MonitoringCaptureRouter.cs).
+   Keep app-specific controls and layout rules in the adapter. Reuse the
+   shared message tracking, text preparation and speech queue where possible.
+3. Limit capture to the intended conversation. Treat existing history as a
+   silent baseline. If the conversation disappears or becomes ambiguous,
+   suspend capture. Keep drafts, menus and unrelated panels out of speech.
+4. Add synthetic examples to the [monitoring tests](../tests/PulseReader.InputSequenceTests/WindowMonitoringChecks.cs).
+   Cover new arrivals, redraws, switching conversations and content that
+   must stay silent. Run the monitoring checks from the repository root.
+
+```powershell
+dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSequenceTests.csproj --configuration Release -- --window-monitoring-checks
+```
+
+In the pull request, describe the app version and views tested, what Pulse
+Reader read aloud, and any known limitations. Use invented messages in
+fixtures and remove private content from screenshots and logs.
 
 ## Regression checks
 
@@ -242,7 +276,7 @@ dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSeque
 
 The generated `index.html` contains side-by-side text and audio for the accepted preparation policy and its preserve-original controls. Git ignores these artifacts.
 
-Normal Kokoro playback applies the accepted text-preparation policy before synthesis. This includes explicit ellipsis pauses and conservative shortening of recognised opaque identifiers. Windows speech and automatic Windows fallback receive the original selected text. See the [pronunciation review notes](pronunciation-notes.md) for accepted dictionary entries and listening outcomes.
+Normal Kokoro playback applies the accepted text-preparation policy before synthesis. This includes explicit ellipsis pauses and conservative shortening of recognised opaque identifiers. Windows speech and automatic Windows fallback use the same formatted reading units. Voice rendering and contextual pronunciation remain backend-specific. See the [pronunciation review notes](pronunciation-notes.md) for accepted dictionary entries and listening outcomes.
 
 Calendar preparation recognises valid `yyyy-MM-dd` dates and day/month names with an optional year. It adds an ordinal day but no leading article, preserving any existing "the" in the sentence. Three-part versions such as `1.21.7` use explicit point separators; ordinary decimals and IP addresses are left to the existing policy. Drive-letter colons are spoken for folders and roots as well as recognised files. Long digit runs embedded in technical tokens are spelled out to avoid a Misaki number-conversion exception that can otherwise trigger Windows fallback. This safeguard also applies to tables and JSON; standalone quantities keep their existing treatment. Source text and navigation ranges are unchanged.
 

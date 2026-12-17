@@ -45,7 +45,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
     private PlaybackIslandSessionPosition? _monitoringIslandPosition;
     private WindowTextMonitoringSession? _monitoringSession;
     private MonitoringSpeechQueue? _monitoringSpeechQueue;
-    private readonly List<MonitoredTextEventArgs> _pendingMonitoredText = [];
+    private readonly MonitoringPlaybackBuffer _pendingMonitoredText = new();
     private PlaybackIslandPlacement _playbackPlacement;
     private PlaybackIslandPlacement _monitoringPlacement;
     private bool _monitoringInitializing;
@@ -57,16 +57,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
     private bool _optionalModelDisabledForSession;
     private bool _exiting;
     private bool _disposed;
-    private readonly System.Windows.Forms.Timer _updateCheckTimer = new() { Interval = 5000 };
-    private readonly UpdateClient _updateClient;
-    private UpdateInstallation? _updateInstallation;
-    private UpdateCheckStateStore? _updateStateStore;
-    private UpdateCheckState _updateState = new();
-    private UpdateOffer? _updateOffer;
-    private UpdateMenuMode _updateMenuMode = UpdateMenuMode.Unsupported;
-    private CancellationTokenSource? _updateCancellation;
-    private Task<bool>? _updateTask;
-    private bool _automaticUpdateInFlight;
+    internal TrayUpdateController Updates { get; }
 
     public PulseReaderApplicationContext(
         WindowMonitoringDiagnosticLog? monitoringDiagnostics = null)
@@ -78,7 +69,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         UpdateClient updateClient,
         WindowMonitoringDiagnosticLog? monitoringDiagnostics = null)
     {
-        _updateClient = updateClient ?? throw new ArgumentNullException(nameof(updateClient));
+        ArgumentNullException.ThrowIfNull(updateClient);
         _monitoringDiagnostics = monitoringDiagnostics;
         _uiDispatcher.CreateControl();
 
@@ -220,176 +211,9 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
                     : "Performance metrics and salted text fingerprints will be recorded without detailed structural capture.",
                 ToolTipIcon.Info);
         }
-        InitializeUpdates();
-    }
-
-    private void InitializeUpdates()
-    {
-        var version = typeof(Program).Assembly.GetName().Version ?? new Version(1, 0, 0);
-        _trayMenu.UpdateRequested += OnUpdateRequested;
-        _updateCheckTimer.Tick += OnUpdateCheckTimerTick;
-        if (!UpdateInstallationDiscovery.TryRead(AppContext.BaseDirectory, version,
-                out _updateInstallation, out var reason))
-        {
-            System.Diagnostics.Trace.WriteLine(reason);
-            SetUpdateMenuState(UpdateMenuMode.Unsupported);
-            return;
-        }
-        _updateStateStore = new(Path.Combine(UpdateHandoff.OperationsRoot, "update-check.json"));
-        _updateState = _updateStateStore.Load();
-        SetUpdateMenuState(CachedUpdateVersion() is null ? UpdateMenuMode.Idle : UpdateMenuMode.Available);
-        if (_configuration.CheckForUpdatesAutomatically) _updateCheckTimer.Start();
-    }
-
-    private Version? CachedUpdateVersion() =>
-        UpdateVersionPolicy.TryParseStable(_updateState.AvailableVersion, false, out var version)
-        && _updateInstallation is not null && version! > _updateInstallation.Version ? version : null;
-
-    private void SetUpdateMenuState(UpdateMenuMode mode, int? progress = null)
-    {
-        if (_disposed) return;
-        _updateMenuMode = mode;
-        var available = _updateOffer?.Version ?? CachedUpdateVersion();
-        _trayMenu.SetUpdateState(mode, available?.ToString(), progress);
-        _trayIconAnimator?.SetUpdateAvailable(available is not null);
-        var detail = mode switch
-        {
-            UpdateMenuMode.Available => "Update " + available,
-            UpdateMenuMode.Checking => "Checking for updates",
-            UpdateMenuMode.Downloading => progress is { } percent ? $"Downloading update {percent}%" : "Downloading update",
-            UpdateMenuMode.Cancelling => "Cancelling update",
-            UpdateMenuMode.Applying => "Applying update",
-            _ => null
-        };
-        var tooltip = detail is null ? "Pulse Reader" : "Pulse Reader | " + detail;
-        _trayIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
-    }
-
-    private async void OnUpdateCheckTimerTick(object? sender, EventArgs e)
-    {
-        _updateCheckTimer.Interval = 60000;
-        if (_exiting || _disposed || !_configuration.CheckForUpdatesAutomatically
-            || _updateInstallation is null || _updateTask is { IsCompleted: false }
-            || !UpdateCheckStateStore.IsDue(_updateState, DateTimeOffset.UtcNow)) return;
-        _updateTask = RunUpdateOperationAsync(manual: false, requestedVersion: null);
-        await _updateTask;
-    }
-
-    private async void OnUpdateRequested(object? sender, EventArgs e)
-    {
-        if (_exiting || _disposed || _updateInstallation is null) return;
-        if (_updateMenuMode == UpdateMenuMode.Downloading)
-        {
-            SetUpdateMenuState(UpdateMenuMode.Cancelling);
-            _updateCancellation?.Cancel();
-            return;
-        }
-        if (_updateTask is { IsCompleted: false } || _updateMenuMode == UpdateMenuMode.Applying) return;
-        if (UpdateCheckStateStore.IsDeferred(_updateState, DateTimeOffset.UtcNow))
-        {
-            ShowNotification("Update check deferred", "GitHub has temporarily paused update checks. Please try again later.", ToolTipIcon.Warning);
-            return;
-        }
-        var requested = _updateMenuMode == UpdateMenuMode.Available
-            ? _updateOffer?.Version ?? CachedUpdateVersion() : null;
-        _updateTask = RunUpdateOperationAsync(manual: true, requested);
-        if (await _updateTask && !_exiting && !_disposed) await ExitApplicationAsync();
-    }
-
-    private async Task<bool> RunUpdateOperationAsync(bool manual, Version? requestedVersion)
-    {
-        if (_updateInstallation is null) return false;
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCancellation.Token);
-        _updateCancellation = cancellation;
-        _automaticUpdateInFlight = !manual;
-        string? operationDirectory = null;
-        string? completionTooltip = null;
-        var handedOff = false;
-        try
-        {
-            SetUpdateMenuState(UpdateMenuMode.Checking);
-            _updateState = _updateState with { LastAttempt = DateTimeOffset.UtcNow };
-            _updateStateStore?.TrySave(_updateState);
-            var check = await _updateClient.CheckAsync(_updateInstallation, cancellation.Token);
-            if (_exiting || _disposed) return false;
-            if (check.RetryAfter is not null)
-            {
-                _updateState = _updateState with { RetryAfter = check.RetryAfter };
-                _updateStateStore?.TrySave(_updateState);
-                if (manual) ShowNotification("Update check deferred", "GitHub has temporarily paused update checks. Please try again later.", ToolTipIcon.Warning);
-                return false;
-            }
-            _updateOffer = check.Offer;
-            _updateState = _updateState with
-            {
-                LastSuccess = DateTimeOffset.UtcNow, RetryAfter = null,
-                AvailableVersion = _updateOffer?.Version.ToString()
-            };
-            _updateStateStore?.TrySave(_updateState);
-            if (_updateOffer is null)
-            {
-                SetUpdateMenuState(UpdateMenuMode.Idle);
-                if (manual) completionTooltip = check.NoRelease ? "Pulse Reader | No published release yet" : "Pulse Reader | Up to date";
-                return false;
-            }
-            SetUpdateMenuState(UpdateMenuMode.Available);
-            // A check never silently turns into installation; a changed version
-            // gets a fresh Update action before the user accepts its package.
-            if (!manual || requestedVersion != _updateOffer.Version) return false;
-            var offer = _updateOffer;
-            var receipt = new RegistryDistributionTermsReceiptStore().ReadAcceptedSha256();
-            if (!string.Equals(receipt, offer.TermsSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                using var terms = new DistributionTermsForm(offer.TermsText, isUpdate: true);
-                if (terms.ShowDialog() != DialogResult.OK) return false;
-            }
-            cancellation.Token.ThrowIfCancellationRequested();
-            operationDirectory = UpdateHandoff.CreateOperationDirectory();
-            SetUpdateMenuState(UpdateMenuMode.Downloading);
-            var progress = new Progress<SetupProgress>(value =>
-            {
-                if (_exiting || _disposed || cancellation.IsCancellationRequested
-                    || _updateMenuMode != UpdateMenuMode.Downloading) return;
-                var percent = value.TotalBytes is > 0
-                    ? (int?)Math.Clamp(value.BytesReceived * 100d / value.TotalBytes.Value, 0, 100) : null;
-                SetUpdateMenuState(UpdateMenuMode.Downloading, percent);
-            });
-            var prepared = await _updateClient.PrepareAsync(_updateInstallation, offer,
-                operationDirectory, progress, cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            SetUpdateMenuState(UpdateMenuMode.Applying);
-            handedOff = await new UpdateHandoff().StartAsync(prepared, offer.TermsSha256, cancellation.Token);
-            if (!handedOff) throw new IOException("The update helper did not accept the update. Pulse Reader is still running.");
-            return true;
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
-        catch (Exception exception) when (exception is IOException or InvalidDataException
-            or UnauthorizedAccessException or HttpRequestException or TimeoutException
-            or InvalidOperationException or System.Text.Json.JsonException
-            or System.ComponentModel.Win32Exception or System.Security.SecurityException)
-        {
-            System.Diagnostics.Trace.WriteLine(exception);
-            if (exception is UpdateRateLimitException rateLimit)
-            {
-                _updateState = _updateState with { RetryAfter = rateLimit.RetryAfter };
-                _updateStateStore?.TrySave(_updateState);
-            }
-            if (manual && !_exiting && !_disposed)
-                ShowNotification("Update did not finish", exception.Message
-                    + (operationDirectory is null ? "" : "\nUpdate details: " + operationDirectory), ToolTipIcon.Warning);
-            return false;
-        }
-        finally
-        {
-            _updateCancellation = null;
-            _automaticUpdateInFlight = false;
-            if (!handedOff && !_exiting && !_disposed)
-            {
-                SetUpdateMenuState(_updateOffer is not null || CachedUpdateVersion() is not null
-                    ? UpdateMenuMode.Available : UpdateMenuMode.Idle);
-                if (completionTooltip is not null) _trayIcon.Text = completionTooltip;
-            }
-        }
+        Updates = new TrayUpdateController(updateClient, _trayMenu, _trayIcon, _trayIconAnimator,
+            _shutdownCancellation.Token, ShowNotification, ExitApplicationAsync,
+            _configuration.CheckForUpdatesAutomatically, AppContext.BaseDirectory);
     }
 
     private void ShowSettings()
@@ -478,13 +302,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         }
 
         _configuration = configuration;
-        if (configuration.CheckForUpdatesAutomatically && _updateInstallation is not null)
-            _updateCheckTimer.Start();
-        else
-        {
-            _updateCheckTimer.Stop();
-            if (_automaticUpdateInFlight) _updateCancellation?.Cancel();
-        }
+        Updates.SetAutomaticChecks(configuration.CheckForUpdatesAutomatically);
         if (!configuration.ContextualPronunciationEnabled) _optionalModelDisabledForSession = false;
         _speech.UpdateSettings(
             configuration.SpeechBackend,
@@ -843,7 +661,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
         var selectionResult = await _textCapture.CaptureFromWindowAsync(
             sourceWindow,
-            _shutdownCancellation.Token);
+            cancellationToken);
         if (_exiting || !ReferenceEquals(_monitoringSession, session)) return;
         ShowClipboardWarning(selectionResult);
         if (!string.IsNullOrWhiteSpace(selectionResult.Text))
@@ -856,12 +674,8 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         if (_pendingThinkingUpdate is { } thinking && thinking.ContextVersion == session.ContextVersion)
             queue.UpdateThinking(thinking.Snapshot);
         _pendingThinkingUpdate = null;
-        foreach (var pending in _pendingMonitoredText)
-        {
-            EnqueueMonitoredText(queue, pending);
-        }
-
-        _pendingMonitoredText.Clear();
+        if (session.IsContextSuspended) _pendingMonitoredText.Clear();
+        else _pendingMonitoredText.Drain(queue, session.ContextVersion);
         UpdateSpeakingState();
     }
 
@@ -920,11 +734,12 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
                 if (_monitoringInitializing || _monitoringSpeechQueue is null)
                 {
-                    _pendingMonitoredText.Add(eventArgs);
+                    if (!_pendingMonitoredText.TryAdd(eventArgs))
+                        OnMonitoringQueueCapacityReached(_monitoringSpeechQueue, EventArgs.Empty);
                 }
                 else
                 {
-                    EnqueueMonitoredText(_monitoringSpeechQueue, eventArgs);
+                    MonitoringPlaybackBuffer.EnqueueMonitoredText(_monitoringSpeechQueue, eventArgs);
                 }
             });
 
@@ -946,26 +761,6 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
             if (_monitoringInitializing) _pendingThinkingUpdate = eventArgs;
             else _monitoringSpeechQueue?.UpdateThinking(eventArgs.Snapshot);
         });
-
-    internal static void EnqueueMonitoredText(
-        MonitoringSpeechQueue queue,
-        MonitoredTextEventArgs eventArgs)
-    {
-        if (eventArgs.CompletedRevision is { } revision)
-        {
-            queue.ReconcileCompletedResponse(revision.DraftUnits, revision.FinalUnits, revision.PublishedDraftIndices,
-                revision.DraftPrefixOffset, revision.FinalPrefixOffset, revision.EarlierOpening);
-        }
-        else if (eventArgs.BeginsCompletedResponse)
-        {
-            queue.EnqueueCompletedResponse(eventArgs.Text);
-        }
-        else
-        {
-            queue.EnqueueMonitoredText(eventArgs.Text, eventArgs.IsDiscreteMessage, eventArgs.SpeechRequest,
-                eventArgs.PlaybackFinished);
-        }
-    }
 
     private void OnMonitoredWorkerStopped(object? sender, MonitoringWorkerStoppedEventArgs eventArgs) =>
         RunOnUiThread(
@@ -1014,7 +809,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
                 _monitoringSpeechQueue?.Pause();
                 ShowNotification(
                     "Monitoring paused",
-                    "The unread monitoring queue reached its safety limit. Resume after listening or detach from the window.",
+                    "The unread queue reached its limit. Some text was skipped. Resume playback or detach from the window.",
                     ToolTipIcon.Warning);
             });
 
@@ -1089,6 +884,8 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
 
     private void StopMonitoring()
     {
+        // Detaching during the initial hold must also cancel its pending copy.
+        if (_monitoringInitializing) _hotkeyGestureCancellation?.Cancel();
         _manualCaptureCancellation?.Cancel();
         _monitoringIslandPosition = null;
         var session = _monitoringSession;
@@ -1321,11 +1118,13 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         }
 
         _exiting = true;
-        _updateCheckTimer.Stop();
         _shutdownCancellation.Cancel();
         _hotkeyGestureCancellation?.Cancel();
 
-        if (_updateTask is not null) await _updateTask;
+        // The hold gesture owns the initial selection transaction, including
+        // non-cancellable clipboard restoration after the monitor has attached.
+        if (_hotkeyGestureTask is { } gesture) await gesture;
+        await Updates.DrainAsync();
 
         if (_modelSetupForm is { } setup)
             await setup.Completion;
@@ -1349,6 +1148,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
         _settingsForm.CloseForApplicationExit();
         _hotkeyManager.Dispose();
         _trayIcon.Visible = false;
+        await _speech.DisposeAsync();
         ExitThread();
     }
 
@@ -1361,7 +1161,7 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
             _shutdownCancellation.Cancel();
             _hotkeyGestureCancellation?.Cancel();
             _monitoringControlsTimer.Stop();
-            _updateCheckTimer.Stop();
+            Updates.Dispose();
             var monitoringSession = _monitoringSession;
             var monitoringQueue = _monitoringSpeechQueue;
             _monitoringSession = null;
@@ -1371,8 +1171,6 @@ internal sealed class PulseReaderApplicationContext : ApplicationContext
             _speech.SpeakingStateChanged -= OnSpeakingStateChanged;
             _speech.Dispose();
             _trayMenu.Dispose();
-            _updateClient.Dispose();
-            _updateCheckTimer.Dispose();
             _playbackIsland.Dispose();
             _settingsForm.Dispose();
             _hotkeyManager.Dispose();

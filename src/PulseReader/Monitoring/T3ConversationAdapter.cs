@@ -9,7 +9,7 @@ internal sealed class T3ConversationAdapter
     internal const string ImagePreviewName = "Expanded image preview";
     private const int AssistantHistoryLimit = 4096;
     private const int MinimumRebuiltReplyMatchLength = 200;
-    private readonly CodexConversationAdapter _conversation = new("t3-message");
+    private readonly StreamingConversationAssembler _conversation = new("t3-message");
     private readonly HashSet<string> _recentAssistantRows = new(StringComparer.Ordinal);
     private readonly Queue<string> _assistantRowOrder = new();
     private readonly HashSet<string> _recentPromptHashes = new(StringComparer.Ordinal);
@@ -88,12 +88,21 @@ internal sealed class T3ConversationAdapter
         var query = route.IndexOf('?');
         if (query >= 0) route = route[..query];
         var separator = route.IndexOf('/');
-        if (separator < 0
-            || !Guid.TryParseExact(route[..separator], "D", out var environment)
-            || !Guid.TryParseExact(route[(separator + 1)..], "D", out var thread))
+        if (separator < 0 || !Guid.TryParseExact(route[..separator], "D", out var environment))
             return "";
 
-        return $"{environment:D}/{thread:D}";
+        var id = route[(separator + 1)..];
+        if (Guid.TryParseExact(id, "D", out var thread))
+            return $"{environment:D}/{thread:D}";
+
+        // T3 creates a deterministic, URL-escaped ID for tool-launched threads.
+        // Accept only the observed namespace and digest, never arbitrary paths.
+        const string prefix = "mcp:launch:";
+        var launched = id.ToString().Replace("%3A", ":", StringComparison.OrdinalIgnoreCase);
+        if (launched.Length != prefix.Length + 64 || !launched.StartsWith(prefix, StringComparison.Ordinal)
+            || launched.AsSpan(prefix.Length).ContainsAnyExcept("0123456789abcdef"))
+            return "";
+        return $"{environment:D}/{launched}";
     }
 
     internal WindowTextSnapshot ReadFrame(CachedCodexTranscriptNode root, string viewKey,
@@ -114,6 +123,7 @@ internal sealed class T3ConversationAdapter
         var prompt = "";
         CachedCodexTranscriptNode? promptNode = null;
         var sawPreviousPrompt = false;
+        var previousReplyConfirmed = false;
         Visit(root);
         var sameRows = rows.Any(row => _assistantRows.Contains(row.Key));
         var previouslyGenerating = _conversation.IsResponseActive;
@@ -272,12 +282,14 @@ internal sealed class T3ConversationAdapter
         while (_assistantRowOrder.Count > AssistantHistoryLimit)
             _recentAssistantRows.Remove(_assistantRowOrder.Dequeue());
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey, Context: new(view), T3PromptHash: _promptHash,
-            T3HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation);
+            HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation,
+            PreviousReplyConfirmed: previousReplyConfirmed, T3PromptVisible: promptNode is not null && prompt == anchor);
 
         string ReadPromptHash()
         {
             if (promptNode is null || anchor != prompt) return "";
-            var text = string.Join('\n', promptNode.Children.SelectMany(ReadParagraphs));
+            var content = AgentPromptBody(promptNode) ?? promptNode.Children;
+            var text = string.Join('\n', content.SelectMany(ReadParagraphs));
             return text.Length == 0 ? "" : fingerprinter.CreateTextHash(text);
         }
 
@@ -328,8 +340,15 @@ internal sealed class T3ConversationAdapter
         {
             if (IsChrome(node)) return;
             if (HasClass(node, "bg-message") && HasClass(node, "text-message-foreground")
-                && node.Children.Any(child => IsRoleHeading(child, "You")))
+                && IsPrompt(node))
             {
+                // With prompts queued back-to-back, T3 can remain busy across
+                // the boundary. Only retain already published speech when the
+                // preceding response is still present, unchanged, above the new
+                // prompt. Never pull additional text from the historical rows.
+                if (_workingBody.Length > 0 && prompt == _prompt && node.Key != _prompt && rows.Count > 0
+                    && _assistantRows.Contains(rows[^1].Key))
+                    previousReplyConfirmed = string.Join('\n', rows.SelectMany(row => row.Body)) == _workingBody;
                 sawPreviousPrompt |= node.Key == _prompt;
                 prompt = node.Key;
                 promptNode = node;
@@ -368,6 +387,22 @@ internal sealed class T3ConversationAdapter
     }
 
     private readonly record struct AssistantBoundary(string Key, string BodyHash);
+
+    private static bool IsPrompt(CachedCodexTranscriptNode node) =>
+        node.Children.Any(child => IsRoleHeading(child, "You")) || AgentPromptBody(node) is not null;
+
+    // In T3 Beta a message from another thread is a prompt card. Its hidden
+    // heading is the sender, repeated as the first child of a full-width button.
+    // Use only the body for identity. Never publish either prompt or sender.
+    private static IReadOnlyList<CachedCodexTranscriptNode>? AgentPromptBody(CachedCodexTranscriptNode node)
+    {
+        if (node.Children is not [var heading, var card, ..]
+            || string.IsNullOrWhiteSpace(heading.Text)
+            || card.Type != 50000 || !HasClass(card, "w-full") || !HasClass(card, "text-left")
+            || card.Children is not [var sender, _, ..] || sender.Type != 50020 || !IsRoleHeading(heading, sender.Text))
+            return null;
+        return card.Children.Skip(1).ToArray();
+    }
 
     private static bool IsRoleHeading(CachedCodexTranscriptNode node, string label)
         => node.Type == 50020 && node.Role == "heading" && node.Text == label && HasClass(node, "sr-only");
@@ -413,7 +448,7 @@ internal sealed class T3ConversationAdapter
 
 internal static partial class WindowTextSnapshotReader
 {
-    private static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
+    internal static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
         UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter,
         T3ConversationAdapter adapter, MonitoringCaptureContext capture)
     {

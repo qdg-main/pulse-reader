@@ -6,6 +6,7 @@ internal static class ContextualPronunciationChecks
     public static async Task RunAsync()
     {
         CheckMemoryPolicy();
+        await CheckAsyncShutdownAsync();
         CheckApprovedRulesAndPerOccurrenceReplacement();
         await CheckProgressiveUnitDeliveryAsync();
         await CheckAdaptiveRetentionAndPressureReleaseAsync();
@@ -13,6 +14,24 @@ internal static class ContextualPronunciationChecks
         await CheckFailureTimeoutCancellationAndGuardingAsync();
         Console.WriteLine(
             "PASS: contextual pronunciation scopes approved words, preserves failures, and adapts local-model residency to memory pressure.");
+    }
+
+    private static async Task CheckAsyncShutdownAsync()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var classifier = new FakeClassifier(async (target, token) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return target.Rule.PhonemeLabel;
+        });
+        var service = CreateService(classifier);
+        service.SetEnabled(true);
+        var reading = service.ApplyAsync(Prepare("The pipe contains lead."), CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await service.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        await reading;
+        Assert(classifier.DisposeCalls == 1, "Shutdown did not drain and release the active classifier once.");
     }
 
     private static async Task CheckProgressiveUnitDeliveryAsync()

@@ -205,9 +205,11 @@ internal sealed class KokoroPlaybackSession : IDisposable
         return true;
     }
 
-    public void Stop() => StopCore();
+    internal PlaybackOutcome Outcome { get; private set; }
 
-    private void StopCore()
+    public void Stop() => StopCore(PlaybackOutcome.Stopped);
+
+    private void StopCore(PlaybackOutcome outcome)
     {
         KokoroJob[] pendingJobs;
         var stateChanged = false;
@@ -219,6 +221,7 @@ internal sealed class KokoroPlaybackSession : IDisposable
                 return;
             }
 
+            Outcome = outcome;
             _state = SpeechPlaybackState.Idle;
             stateChanged = true;
             pendingJobs = [.. _pendingJobs];
@@ -374,6 +377,7 @@ internal sealed class KokoroPlaybackSession : IDisposable
         {
             if (!_disposed && _state != SpeechPlaybackState.Idle && generation == _generation)
             {
+                Outcome = PlaybackOutcome.Completed;
                 _state = SpeechPlaybackState.Idle;
                 stateChanged = true;
             }
@@ -387,7 +391,7 @@ internal sealed class KokoroPlaybackSession : IDisposable
 
     private void OnPlaybackFailed()
     {
-        Stop();
+        StopCore(PlaybackOutcome.Failed);
         PlaybackFailed?.Invoke(this, EventArgs.Empty);
     }
 

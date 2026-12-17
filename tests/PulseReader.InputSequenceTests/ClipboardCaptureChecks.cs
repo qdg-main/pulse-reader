@@ -12,6 +12,26 @@ internal static class ClipboardCaptureChecks
 
     public static async Task RunAsync()
     {
+        await CheckSerializedCaptureAsync();
+        var directCopySent = false;
+        var changedDuringClear = new FakeCapturePlatform
+        {
+            AfterClear = platform => platform.ForegroundWindow = (IntPtr)303,
+            PostCopyAction = _ => directCopySent = true
+        };
+        var abandoned = await CaptureAsync(changedDuringClear);
+        Assert(!directCopySent && changedDuringClear.SendCopyCalls == 0
+            && abandoned.Text is null && changedDuringClear.CurrentText == FakeCapturePlatform.OriginalText,
+            "A focus change during clipboard setup still sent a direct copy.");
+
+        var switched = new FakeCapturePlatform
+        {
+            PostCopyAction = platform => platform.ForegroundWindow = (IntPtr)303,
+            SendCopyAction = platform => platform.ReplaceClipboard("unrelated text")
+        };
+        var capture = await CaptureAsync(switched);
+        Assert(switched.SendCopyCalls == 0 && switched.RestoreCalls == 1 && capture.Text is null,
+            "A focus change must abort the shortcut and restore the clipboard.");
         await CheckPostedCopyRestoresSnapshotAsync();
         await CheckFallbackCopyOnlyRunsAfterNoChangeAsync();
         await CheckNonTextCopyDoesNotTriggerDuplicateCopyAsync();
@@ -30,6 +50,24 @@ internal static class ClipboardCaptureChecks
 
         Console.WriteLine(
             "PASS: clipboard capture preserves newer content, bounds UI Automation fallback, reports partial restoration, contains cancellation, and limits copy fallback.");
+    }
+
+    private static async Task CheckSerializedCaptureAsync()
+    {
+        var platform = new FakeCapturePlatform { RestoreFailuresRemaining = 1,
+            PostCopyAction = p => p.ReplaceClipboard("one selection") };
+        var service = new SelectedTextCaptureService(platform, new FakeAutomationFallback(null),
+            new SelectedTextCaptureTiming(3, TimeSpan.FromMilliseconds(75), TimeSpan.FromMilliseconds(6),
+                TimeSpan.FromMilliseconds(8), TimeSpan.FromMilliseconds(1)));
+        var first = service.CaptureAsync(default);
+        Assert(platform.RestoreCalls == 1 && !first.IsCompleted, "Fixture did not enter a delayed restore.");
+        using var cancellation = new CancellationTokenSource();
+        var waiting = service.CaptureAsync(cancellation.Token);
+        cancellation.Cancel();
+        var second = await waiting;
+        var original = await first;
+        Assert(platform.ClearCalls == 1 && original.ClipboardRestoration == ClipboardRestorationStatus.Restored
+            && second.Text is null, "A second capture touched the clipboard while the first was restoring.");
     }
 
     private static async Task CheckPostedCopyRestoresSnapshotAsync()
@@ -405,6 +443,8 @@ internal static class ClipboardCaptureChecks
 
         public string? ExternalTextAfterStableRead { get; init; }
 
+        public Action<FakeCapturePlatform>? AfterClear { get; init; }
+
         public Action<FakeCapturePlatform>? PostCopyAction { get; init; }
 
         public Action<FakeCapturePlatform>? SendCopyAction { get; init; }
@@ -463,6 +503,7 @@ internal static class ClipboardCaptureChecks
         {
             ClearCalls++;
             ReplaceClipboard(null);
+            AfterClear?.Invoke(this);
         }
 
         public string? ReadClipboardText()

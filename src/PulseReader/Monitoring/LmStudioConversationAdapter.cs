@@ -12,15 +12,18 @@ internal sealed record LmStudioTextNode(string Key, int Type, string Text,
 
 internal sealed class LmStudioConversationAdapter
 {
-    private readonly CodexConversationAdapter _conversation = new("lmstudio-message");
+    private readonly StreamingConversationAssembler _conversation = new("lmstudio-message");
     private bool? _isLmStudio;
     public bool IsRecognized => _isLmStudio is true;
 
     public WindowTextSnapshot? TryRead(UIA.IUIAutomation automation,
-        UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter)
+        UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter, MonitoringCaptureContext? capture = null)
     {
         _isLmStudio ??= IsLmStudioProcess(source.CurrentProcessId);
         if (!IsRecognized) return null;
+        capture ??= new MonitoringCaptureContext();
+        var scope = ConversationLandmarks.Find(automation, source, discord: false, capture);
+        if (scope is null) return Unavailable();
         // Capture raw-view structure and the small property set in one provider
         // request. Per-property COM round trips made generation/layout churn
         // exceed the old one-second scan limit and repeatedly baseline answers.
@@ -34,7 +37,7 @@ internal sealed class LmStudioConversationAdapter
             UIA.UIA_PropertyIds.UIA_IsPasswordPropertyId, UIA.UIA_PropertyIds.UIA_RuntimeIdPropertyId,
             UIA.UIA_PropertyIds.UIA_AriaRolePropertyId, UIA.UIA_PropertyIds.UIA_ExpandCollapseExpandCollapseStatePropertyId })
             request.AddProperty(property);
-        var cached = source.BuildUpdatedCache(request);
+        var cached = capture.Read("capture-lmstudio-thread", () => scope.Body.BuildUpdatedCache(request));
         var count = 0;
         var characters = 0;
         var tree = ReadNode(cached, 0, false);
@@ -42,6 +45,7 @@ internal sealed class LmStudioConversationAdapter
 
         LmStudioTextNode ReadNode(UIA.IUIAutomationElement element, int depth, bool withinMessages)
         {
+            capture.Check();
             if (++count > 12000 || depth > 64)
                 throw new InvalidOperationException("LM Studio's message tree exceeded the bounded capture budget.");
             var type = element.CachedControlType;
@@ -74,7 +78,7 @@ internal sealed class LmStudioConversationAdapter
     internal WindowTextSnapshot ReadFrame(LmStudioTextNode frame, WindowTextFingerprinter fingerprinter)
     {
         var nodes = Descendants(frame).ToArray();
-        if (nodes.Any(n => !n.Hidden && n.Role == "dialog")) return Unavailable();
+        if (nodes.Any(n => !n.Hidden && n.Role is "dialog" or "alertdialog")) return Unavailable();
         // This exists even in a new empty chat. Its identity must not depend on
         // the appearance of the first message, the sidebar or the composer.
         var threads = nodes.Where(n => !n.Hidden && n.AutomationId == "chat-terminal-scroll-container").ToArray();
@@ -138,16 +142,16 @@ internal sealed class LmStudioConversationAdapter
                 parts.Add(new(CodexTextPartKind.AssistantBoundary, "", order++));
                 foreach (var container in content)
                 {
-                    foreach (var section in container.Children)
+                    foreach (var section in MessageSections(container))
                     {
-                        if (section.Type == 50000 && section.Text == "Hover to view message generation info")
+                        if (IsGenerationInfo(section))
                         { completed = true; break; } // everything after this is performance metadata
                         if (section.Type is not (50026 or 50036 or 50008 or 50007)
                             && !(section.Type == 50020 && section.Text.Length == 0 && section.Children.Count > 0))
                             continue; // no model/status/statistic labels
                         var thinking = IsThinkingSection(section);
                         if (thinking) thinkingExpanded = Descendants(section).Any(n =>
-                            n.Type == 50000 && n.Text is "Expand content" or "Collapse content" && n.Expanded == true);
+                            n.Type == 50000 && n.Text == "Collapse content" && n.Expanded == true);
                         // A paragraph is an anonymous Text wrapper containing
                         // text leaves. Only these content roots are eligible.
                         foreach (var paragraph in Paragraphs(section, thinking))
@@ -174,7 +178,8 @@ internal sealed class LmStudioConversationAdapter
             ? new MonitoringThinkingSnapshot(_conversation.ResponseCycleKey, string.Join('\n', thoughts),
                 thinkingExpanded, completed || hasAnswer || _conversation.CurrentTurnSealed) : null;
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey,
-            Context: new(_conversation.ViewKey), Thinking: thinkingState);
+            Context: new(_conversation.ViewKey), Thinking: thinkingState,
+            HasNewPrompt: _conversation.HasNewPrompt, PreviousReplyConfirmed: _conversation.PreviousReplyConfirmed);
     }
 
     private static (int Selected, int Total) ReadResponseVersion(LmStudioTextNode body)
@@ -195,8 +200,29 @@ internal sealed class LmStudioConversationAdapter
         return (selected, total);
     }
 
-    private static bool IsThinkingSection(LmStudioTextNode node) => Descendants(node).Any(n =>
-        n.Type == 50000 && n.Text is "Expand content" or "Collapse content")
+    private static bool IsGenerationInfo(LmStudioTextNode node) =>
+        node.Type == 50000 && node.Text == "Hover to view message generation info";
+
+    private static IReadOnlyList<LmStudioTextNode> MessageSections(LmStudioTextNode content)
+    {
+        // 0.4.31 adds a group around the whole response. The panel, answer
+        // and metrics are siblings inside it. Never descend through a panel
+        // itself: its collapsed preview is still present in the raw tree.
+        if (content.Children is [{ Type: 50026 } wrapper]
+            && !IsThinkingPanel(wrapper)
+            && (wrapper.Children.Any(IsGenerationInfo)
+                || wrapper.Children.Any(IsThinkingPanel)
+                || wrapper.Children is [{ Type: 50020, Text.Length: > 0 }]))
+            return wrapper.Children;
+        return content.Children;
+    }
+
+    private static bool IsThinkingToggle(LmStudioTextNode node) =>
+        node.Type == 50000 && node.Text is "Expand content" or "Collapse content";
+
+    private static bool IsThinkingSection(LmStudioTextNode node) => Descendants(node).Any(IsThinkingPanel);
+
+    private static bool IsThinkingPanel(LmStudioTextNode node) => node.Children.Any(IsThinkingToggle)
         || (node.Children.Any(n => n.Type == 50026)
             && node.Children.Any(n => n.Type == 50020 && Paragraphs(n).Any(text =>
                 Regex.IsMatch(text, @"^(?:Thinking(?:\.{3}|…)?|Thought for \d+(?:\.\d+)? (?:seconds?|minutes?))$",

@@ -7,4 +7,7 @@
     <Description>Local text-to-speech for selected text and monitored windows.</Description>
     <RepositoryUrl>https://github.com/qdg-main/pulse-reader</RepositoryUrl>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PulseReaderDiagnostics)' == 'true' and ('$(MSBuildProjectName)' == 'PulseReader' or '$(MSBuildProjectName)' == 'PulseReader.InputSequenceTests')">
+    <DefineConstants>$(DefineConstants);PULSE_READER_DIAGNOSTICS</DefineConstants>
+  </PropertyGroup>
 </Project>

@@ -9,6 +9,7 @@ internal static class WindowMonitoringChecks
     // stays isolated. Settlement integration below uses production defaults.
     public static async Task RunAsync()
     {
+        await ReadingAreaChecks.RunAsync();
         CheckHotkeyGestureClassification();
         MonitoringLatchSoundChecks.Run();
         await CodexLatchChecks.RunAsync();
@@ -25,10 +26,11 @@ internal static class WindowMonitoringChecks
         DocumentMonitoringFallbackChecks.Run();
         MonitoringDocumentEditabilityChecks.Run();
         CodexCaptureScopeChecks.Run();
+        CodexDotChecks.Run();
         CachedCodexTranscriptChecks.Run();
         DiscordMonitoringChecks.Run();
         await LmStudioMonitoringChecks.RunAsync();
-        T3MonitoringChecks.Run();
+        await T3MonitoringChecks.RunAsync();
         await CheckThinkingPanelPlaybackAsync();
         CheckConversationContextTransitions();
         CheckConversationContextBaseline();
@@ -113,6 +115,20 @@ internal static class WindowMonitoringChecks
         if (await delayed.TakeStartedAsync() != "First thought is ready.")
             throw new InvalidOperationException("Reopening skipped a thought which never began speaking.");
         delayed.Complete();
+
+        // A short LM Studio turn can finish while the speech engine is
+        // preparing its first thought. Only the answer should become audible.
+        using var fast = new ControlledSpeechService { DelayPreparation = true };
+        using var fastQueue = new MonitoringSpeechQueue(fast);
+        fastQueue.UpdateThinking(new("fast", text, true, false));
+        await fast.TakeStartedAsync();
+        fastQueue.UpdateThinking(new("fast", text, true, true));
+        fastQueue.EnqueueCompletedResponse("Only the answer.");
+        fast.DelayPreparation = false;
+        fast.FinishPreparation();
+        if (await fast.TakeStartedAsync() != "Only the answer." || fastQueue.State.PendingItemCount != 0)
+            throw new InvalidOperationException("An unstarted thought displaced the short answer.");
+        fast.Complete();
     }
 
     private static void CheckConversationContextTransitions()
@@ -368,7 +384,7 @@ internal static class WindowMonitoringChecks
             using var speech = new ControlledSpeechService();
             using var queue = new MonitoringSpeechQueue(speech);
             using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-            session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+            session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
             string[] draft = ["The opening sentence has begun playing.", "The second sentence is waiting in the queue.",
                 "The third sentence still uses preliminary wording.", "The fourth sentence remains unchanged."];
             string[] final = [draft[0], draft[1], "The third sentence now uses corrected wording.", draft[3],
@@ -407,7 +423,7 @@ internal static class WindowMonitoringChecks
             using var speech = new ControlledSpeechService();
             using var queue = new MonitoringSpeechQueue(speech);
             using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-            session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+            session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
             string[] draft = ["The opening sentence must not restart.", "The second sentence is still waiting.", "An early draft ending."];
             string[] firstFinal = [draft[0], draft[1], "The first completed ending."];
             string[] latest = withAppend
@@ -630,67 +646,6 @@ internal static class WindowMonitoringChecks
 
     private static void CheckObservedContentBoundaries()
     {
-        using var fingerprinter = new WindowTextFingerprinter();
-        var visibleBlocks = new[]
-        {
-            new WindowTextBlock(
-                "older-closing",
-                "The test ends with this closing sentence.",
-                "older-container",
-                0,
-                GroupKey: "response"),
-            new WindowTextBlock(
-                "opening",
-                "The monitoring test begins with this opening sentence.",
-                "opening-container",
-                17,
-                GroupKey: "response"),
-            new WindowTextBlock(
-                "closing",
-                "The test ends with this closing sentence.",
-                "closing-container",
-                18,
-                GroupKey: "response")
-        };
-        var aggregateBlocks = new[]
-        {
-            new WindowTextBlock(
-                "heading-label",
-                "Assistant said",
-                "hidden-heading",
-                16,
-                GroupKey: "accessibility-response"),
-            new WindowTextBlock(
-                "complete-response",
-                "Response complete\nThe monitoring test begins with this opening sentence.\nAlpha is the first list item.\nBravo is the second list item.\nThe test ends with this closing sentence.",
-                "hidden-response",
-                16,
-                GroupKey: "accessibility-response")
-        };
-        var preferredBlocks = WindowTextSnapshotReader.PreferAccessibleGroupAggregates(
-            visibleBlocks,
-            aggregateBlocks,
-            fingerprinter);
-        var completedAggregateAfterVirtualization =
-            WindowTextSnapshotReader.PreferAccessibleGroupAggregates(
-                [
-                    new WindowTextBlock(
-                        "closing-only",
-                        "Read the bottom part.",
-                        "closing-container",
-                        18,
-                        GroupKey: "visible-response")
-                ],
-                [
-                    new WindowTextBlock(
-                        "completed-after-virtualization",
-                        "Response complete\nRead the top part.\nFirst bullet item.\nSecond bullet item.\nRead the bottom part.",
-                        "hidden-response",
-                        17,
-                        GroupKey: "accessibility-response",
-                        IsCompletedAggregate: true)
-                ],
-                fingerprinter);
         var completedResponseWithoutPartialPrefix =
             WindowTextSnapshotReader.RemoveNonverbalEdgeLabels(
                 "Response complete\nCommitted as\nCommitted as 41a690f Release audio output before monitored handoff.");
@@ -781,14 +736,6 @@ internal static class WindowMonitoringChecks
                 interactiveChrome: false,
                 accessibilityOnly: false,
                 auxiliaryChrome: false)
-            || preferredBlocks is not
-                [{ Key: "complete-response", Order: 17, IsStatus: false }]
-            || preferredBlocks[0].Text !=
-                "The monitoring test begins with this opening sentence.\nAlpha is the first list item.\nBravo is the second list item.\nThe test ends with this closing sentence."
-            || completedAggregateAfterVirtualization is not
-                [{ Key: "completed-after-virtualization", IsAggregate: true, IsCompletedAggregate: true }]
-            || completedAggregateAfterVirtualization[0].Text !=
-                "Read the top part.\nFirst bullet item.\nSecond bullet item.\nRead the bottom part."
             || WindowTextSnapshotReader.RemoveNonverbalEdgeLabels(
                 "The response is visible. Response complete") !=
                 "The response is visible."
@@ -814,16 +761,11 @@ internal static class WindowMonitoringChecks
     {
         using var fingerprinter = new WindowTextFingerprinter();
         const string full = "Committed as e58d0dc Preserve monitored response openings and final handoffs.\nThe worktree is clean.\nThe full Debug suite passed.\nPulse Reader stayed running throughout this commit.\nThis final response should be read once, in order, then stop without adding older text.";
-        var recovered = WindowTextSnapshotReader.PreferAccessibleGroupAggregates([
-            new WindowTextBlock("prefix", "Committed as", "opening", 16, GroupKey: "visible"),
-            new WindowTextBlock("hash", "e58d0dc", "opening", 17, GroupKey: "visible"),
-            new WindowTextBlock("title", "Preserve monitored response openings and final handoffs.", "opening", 18, GroupKey: "visible"),
-            new WindowTextBlock("closing", "This final response should be read once, in order, then stop without adding older text.", "closing", 19, GroupKey: "visible")
-        ], [new WindowTextBlock("summary", full, "hidden", 15, GroupKey: "accessible", IsCompletedAggregate: true, IsFinalResponse: true)], fingerprinter);
-        if (recovered is not [{ IsAggregate: true, IsCompletedAggregate: true, IsFinalResponse: true }] || recovered[0].Text != full)
-        {
-            throw new InvalidOperationException("Inline opening fragments prevented recovery of the final response and its three bullets.");
-        }
+        var scoped = new GenericFeedAdapter().Observe(new("timeline", 50026, "", "", "log",
+            [new("old", 50020, "Response complete. Private history.", "sr-only", "", []),
+             new("current", 50020, full, "", "", [])]), "log");
+        if (scoped.Blocks is not [{ Key: "current" }] || scoped.Blocks[0].Text != full)
+            throw new InvalidOperationException("A hidden summary displaced the visible response.");
 
         var tracker = new WindowTextDeltaTracker();
         var draft = new WindowTextBlock("response", full, "container", GroupKey: "answer", IsAggregate: true);
@@ -855,7 +797,7 @@ internal static class WindowMonitoringChecks
         }
     }
 
-    private static void CheckNumberedListBodyRecovery()
+    internal static void CheckNumberedListBodyRecovery()
     {
         using var fingerprinter = new WindowTextFingerprinter();
         const string opening = "I’d put a branch-wide audit next. We’ve fixed several interacting behaviours, and the happy path now sounds right. It’s worth checking the whole design before adding more rules.";
@@ -866,53 +808,18 @@ internal static class WindowMonitoringChecks
             "Other applications. Test another chat app and a general text feed. Final-answer detection currently depends on the Codex layout we observed; other apps should still work as ordinary streams."
         ];
         const string closing = "I’d keep the rare compaction announcement and isolated audio noise lower priority unless they recur.\nBefore making changes, though, I’d hear your ideas. They may affect how we approach response tracking or the queue.";
-        var headings = items.Select(text => text[..(text.IndexOf('.') + 1)]).ToArray();
-        var visible = new List<WindowTextBlock> {
-            new("opening", opening, "opening", 16, GroupKey: "prose"),
-            new("intro", "My priorities would be:", "intro", 17, GroupKey: "prose")
-        };
-        visible.AddRange(items.Select((text, i) => new WindowTextBlock($"item-{i}", text,
-            "list", 18 + i, GroupKey: "list-group", ListItemHeading: headings[i])));
-        visible.Add(new("closing", closing, "closing", 22, GroupKey: "prose"));
-        var partial = opening + "\nMy priorities would be:\n" + string.Join('\n', headings) + "\n" + closing;
-        var expected = opening + "\nMy priorities would be:\n" + string.Join('\n', items) + "\n" + closing;
-        var recovered = WindowTextSnapshotReader.PreferAccessibleGroupAggregates(visible,
-            [new("summary", partial, "hidden", 15, GroupKey: "accessible", IsCompletedAggregate: true, IsFinalResponse: true)], fingerprinter);
-        if (recovered is not [{ IsFinalResponse: true }] || recovered[0].Text != expected)
-            throw new InvalidOperationException("Numbered-list recovery omitted explanatory bodies or changed response order.");
-        var sameGroup = WindowTextSnapshotReader.PreferAccessibleGroupAggregates(visible,
-            [new("summary", partial, "hidden", 15, GroupKey: "prose", IsCompletedAggregate: true, IsFinalResponse: true)], fingerprinter);
-        if (sameGroup is not [{ IsFinalResponse: true }] || sameGroup[0].Text != expected)
-            throw new InvalidOperationException("A shared prose group duplicated or displaced nested numbered items.");
-
-        var streamingPartial = partial.Replace(headings[0], headings[0] + " Make sure each update", StringComparison.Ordinal);
-        var preservedPartial = WindowTextSnapshotReader.PreferAccessibleGroupAggregates(visible,
-            [new("summary", streamingPartial, "hidden", 15, GroupKey: "accessible", IsCompletedAggregate: true)], fingerprinter);
-        if (!preservedPartial.Select(b => b.Text).SequenceEqual(visible.Select(b => b.Text)))
-            throw new InvalidOperationException("List-body recovery spliced complete prose over a partially populated summary.");
-
+        var rows = items.Prepend(opening).Append(closing).Select((text, index) =>
+            new CachedCodexTranscriptNode(index.ToString(), 50007, text, "", "listitem", [])).ToArray();
+        var scoped = new GenericFeedAdapter().Observe(new("chat", 50008, "", "", "list", rows), "messages");
+        if (!scoped.Blocks.Select(block => block.Text).SequenceEqual(items.Prepend(opening).Append(closing)))
+            throw new InvalidOperationException("Scoped list capture dropped or reordered complete message bodies.");
         var tracker = new WindowTextDeltaTracker();
-        tracker.EstablishBaseline(new WindowTextSnapshot([]));
+        tracker.EstablishBaseline(new([]));
         var policy = new WindowTextChangePolicy(fingerprinter);
-        var now = DateTimeOffset.UtcNow;
-        policy.EstablishBaseline(new WindowTextSnapshot([]), now);
-        var snapshot = new WindowTextSnapshot(recovered);
-        using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        var spoken = new List<string>();
-        session.TextAvailable += (_, e) => spoken.Add(e.Text);
-        var lastChange = DateTimeOffset.MinValue;
-        session.AppendChanges(policy.Process(snapshot, tracker.Update(snapshot), now), ref lastChange);
-        var accumulator = new WindowTextAccumulator();
-        accumulator.Append(new WindowTextChange(expected, true, true));
-        var expectedUnits = accumulator.TakeCompletedUnits(true);
-        if (!spoken.SequenceEqual(expectedUnits))
-            throw new InvalidOperationException("Recovered numbered reply lost its opening, list bodies, or closing in the speech pipeline.");
-
-        var unknownHeading = visible.Select(block => block with { ListItemHeading = "" }).ToArray();
-        var retained = WindowTextSnapshotReader.PreferAccessibleGroupAggregates(unknownHeading,
-            [new("summary", partial, "hidden", 15, GroupKey: "accessible", IsCompletedAggregate: true)], fingerprinter);
-        if (!retained.Select(b => b.Text).SequenceEqual(unknownHeading.Select(b => b.Text)))
-            throw new InvalidOperationException("An incomplete summary reordered list bodies it could not recover.");
+        var accepted = policy.Process(scoped, tracker.Update(scoped), DateTimeOffset.UtcNow);
+        var text = string.Join(" ", accepted.Select(change => change.Text));
+        if (items.Any(item => !text.Contains(item, StringComparison.Ordinal)))
+            throw new InvalidOperationException("The change policy lost a numbered item body.");
     }
 
     private static void CheckCompletedWorkingUpdateDoesNotEndTurn()
@@ -954,7 +861,7 @@ internal static class WindowMonitoringChecks
 
     private static void CheckDiagnosticPrivacyAndCorrelation()
     {
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
         var directory = Path.Combine(
             Path.GetTempPath(),
             $"pulse-reader-monitor-diagnostics-{Guid.NewGuid():N}");
@@ -2053,6 +1960,7 @@ internal static class WindowMonitoringChecks
 
         public SpeechPlaybackState State => _state;
 
+        public PlaybackOutcome LastOutcome { get; private set; }
         public int StartedCount { get; private set; }
         public SpeechRequest? LastRequest { get; private set; }
 
@@ -2071,6 +1979,7 @@ internal static class WindowMonitoringChecks
                 return Task.FromResult(SpeechStartResult.Failure("Already speaking."));
             }
 
+            LastOutcome = PlaybackOutcome.Unknown;
             _state = DelayPreparation ? SpeechPlaybackState.Preparing : SpeechPlaybackState.Speaking;
             StartedCount++;
             _started.Writer.TryWrite(text);
@@ -2081,8 +1990,11 @@ internal static class WindowMonitoringChecks
         public Task<string> TakeStartedAsync() =>
             _started.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
 
-        public void Complete()
+        public void Complete() => End(PlaybackOutcome.Completed);
+
+        public void End(PlaybackOutcome outcome)
         {
+            LastOutcome = outcome;
             _state = SpeechPlaybackState.Idle;
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -2111,7 +2023,7 @@ internal static class WindowMonitoringChecks
             return true;
         }
 
-        public void Stop() => Complete();
+        public void Stop() => End(PlaybackOutcome.Stopped);
 
         public void Dispose()
         {

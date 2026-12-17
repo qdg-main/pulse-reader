@@ -12,6 +12,17 @@ internal sealed class DiscordMessageTracker
     private readonly DiscordSubmittedDraftFilter _drafts = new();
     private ulong _floor;
     private const int MaximumRemembered = 4096;
+    private static readonly TimeSpan SettlementDelay = TimeSpan.FromMilliseconds(700);
+
+    internal TimeSpan? TimeUntilReady(DateTimeOffset now)
+    {
+        // TakeReady drains in message order. A newer stable post cannot jump
+        // an older one still being edited, or force a zero-wait loop.
+        if (_pending.Count == 0) return null;
+        var remaining = SettlementDelay - (now - _pending[_pending.Keys.Min()].Since);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
     public long SuppressedEchoCount { get; private set; }
 
     public void ObserveComposer(IReadOnlyList<WindowTextFingerprint> drafts, DateTimeOffset now) => _drafts.Observe(drafts, now);
@@ -50,7 +61,7 @@ internal sealed class DiscordMessageTracker
         var ready = new List<SpeechRequest>();
         foreach (var pair in _pending.OrderBy(p => p.Key).ToArray())
         {
-            if (now - pair.Value.Since < TimeSpan.FromMilliseconds(700)) break;
+            if (now - pair.Value.Since < SettlementDelay) break;
             _pending.Remove(pair.Key);
             _seen.Add(pair.Key);
             var echo = _drafts.Consume(pair.Value.Body, pair.Value.Appeared, now);

@@ -23,6 +23,10 @@ the configured shortcut in Settings; the default is `Ctrl + Shift + Space`.
 Pulse Reader reports a shortcut-registration failure if another application
 already owns it.
 
+Keep the source window active until the copy finishes. If you switch windows
+during capture, Pulse Reader can cancel the copy to avoid sending the shortcut
+to the wrong application. Return to the original window and try again.
+
 Some applications do not expose a copyable or accessible selection. Pulse Reader
 has a bounded UI Automation fallback, but no OCR. Reading from an application
 running as administrator may also fail. Do not elevate Pulse Reader just to
@@ -56,16 +60,29 @@ Windows speech fallback. Its per-user process logs are under
 
 ## Monitoring misses or repeats text
 
-Keep the intended conversation or channel visible and at its newest content.
-Virtualized or offscreen messages may not be exposed through accessibility.
-Opening an existing conversation establishes a baseline; old messages are not
-automatically read. In LM Studio, expand the thinking panel only if you want
-thinking read aloud.
+The attachment sound means Pulse Reader is watching the window. To check
+automatic reading, clear any text selection, show one conversation, close
+dialogs and scroll to the newest message. Hold the hotkey to attach, then
+wait for a new message. Existing messages stay silent.
+
+In a browser, keep the tab with the live chat visible. The site needs to
+expose a recognisable message list through Windows accessibility. Fast chat
+can scroll past before Pulse Reader can confirm the message order. When that
+happens, it waits for the list to settle and treats the visible posts as
+history. Select a missed passage and press the hotkey to hear it.
+
+Two people can post the same words. Pulse Reader can read both posts when
+the application identifies them as separate messages. If one post plays
+twice, note whether you had just scrolled, opened a preview, switched
+conversations or sent a reply. See [window monitoring](configuration.md#window-monitoring)
+for behaviour specific to each application.
 
 If an application update changes its accessible layout, keep a small repeatable
-example and the source application version. Release builds do not expose the
-developer monitoring-capture log. Do not post screenshots or logs containing
-private conversation text.
+example and the source application version. For an intermittent replay, note
+the approximate time and whether the reader was speaking a progress update
+or a final answer. Standard releases do not record monitoring traces. A
+[diagnostic build](development.md#monitoring-diagnostics) can collect evidence
+for a future occurrence. Keep private text out of public reports.
 
 ## An update fails
 

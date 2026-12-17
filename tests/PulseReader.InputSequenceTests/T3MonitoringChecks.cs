@@ -2,7 +2,7 @@ using PulseReader.Monitoring;
 
 internal static class T3MonitoringChecks
 {
-    internal static void Run()
+    internal static async Task RunAsync()
     {
         const string opening = "This assistant update is ready.";
         const string finalFirst = "The final reply starts here.";
@@ -72,8 +72,11 @@ internal static class T3MonitoringChecks
         CheckCompactionDoesNotReplayWorkingReply();
         CheckSlowThreadLoad();
         CheckTabSwitchReusesTimeline();
+        CheckLaunchedThreadRoutes();
+        CheckAgentPromptCards();
         CheckHistoricalOpeningOnWorkingRedraw();
         CheckBulkReplayAcrossResponseCycles();
+        CheckPartialHistoryDuringProgress();
         CheckOneWordOnWorkingRedraw();
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: true);
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: false);
@@ -91,10 +94,155 @@ internal static class T3MonitoringChecks
         CheckScrollingPreservesFinalPlayback();
         CheckImagePreviewPreservesFinalPlayback();
         CheckFreshVerbatimRecap();
+        CheckRevisedProgress();
+        await CheckQueuedRepliesAsync(early: true);
+        await CheckQueuedRepliesAsync(early: false);
+        await CheckQueuedRepliesAsync(early: true, continuousGeneration: true);
+        await CheckQueuedRepliesAsync(early: false, inspection: Inspection.Scroll);
+        await CheckQueuedRepliesAsync(early: true, inspection: Inspection.ImagePreview);
+        await CheckQueuedRepliesAsync(early: false, inspection: Inspection.ReturnOnNewPrompt);
+        await CheckQueuedRepliesAsync(early: false, similarSentences: true);
+        await CheckCrossTurnRevisionAsync();
         Console.WriteLine("PASS: T3 scoped monitoring, working/final handoff, virtualized prompt continuity, and silent history.");
 
         WindowTextSnapshot Read(string key, bool generating, params CachedCodexTranscriptNode[] nodes)
             => adapter.ReadFrame(Root(key, nodes), key, atLiveEdge: true, generating, fingerprint);
+    }
+
+    private static void CheckRevisedProgress()
+    {
+        using var fixture = new T3PlaybackFixture();
+        var prompt = User("prompt", "Check the library inventory.");
+        const string opening = "The deliveries arrived on schedule.";
+        const string revised = "I am checking the second inventory report.";
+        const string final = "The library received the correct number of notebooks.";
+        fixture.Attach(false, prompt);
+        fixture.Feed(true, prompt, Assistant("work", Text(opening + " I am checking the first inventory")));
+        var work = Assistant("work", Text(opening + " " + revised));
+        fixture.FeedAfter(TimeSpan.FromMilliseconds(300), true, prompt, work);
+        fixture.Feed(true, prompt, work);
+        var answer = Assistant("answer", Text(final));
+        fixture.Feed(false, prompt, work, answer);
+        fixture.Feed(false, prompt, work, answer);
+        if (!fixture.Spoken.SequenceEqual([opening, revised, final]))
+            throw new InvalidOperationException("T3 repeated or lost a revised progress sentence: " + string.Join(" | ", fixture.Spoken));
+    }
+
+    private static async Task CheckCrossTurnRevisionAsync()
+    {
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        const string same = "Both replies deliberately start with the same long opening sentence.";
+        queue.Pause();
+        queue.EnqueueCompletedResponse(same, playbackTurn: 1);
+        queue.EnqueueMonitoredText("End of the first answer.", playbackTurn: 1);
+        queue.EnqueueMonitoredText(same, playbackTurn: 2);
+        queue.EnqueueMonitoredText("Obsolete draft.", playbackTurn: 2);
+        queue.ReconcileCompletedResponse([same, "Obsolete draft."], [same, "Revised answer."], playbackTurn: 2);
+        queue.Resume();
+        foreach (var sentence in new[] { same, "End of the first answer.", same, "Revised answer." })
+        {
+            if (await speech.TakeStartedAsync() != sentence) throw new InvalidOperationException("Revision crossed T3 turn boundaries.");
+            speech.Complete();
+        }
+    }
+
+    private enum Inspection { None, Scroll, ImagePreview, ReturnOnNewPrompt }
+
+    private static async Task CheckQueuedRepliesAsync(bool early, bool continuousGeneration = false,
+        Inspection inspection = Inspection.None, bool similarSentences = false)
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        queue.Pause();
+        var published = new List<string>();
+        session.TextAvailable += (_, item) =>
+        {
+            published.Add(item.Text);
+            MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, item);
+        };
+        var adapter = new T3ConversationAdapter();
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        WindowTextSnapshot Read(bool active, params CachedCodexTranscriptNode[] nodes)
+            => adapter.ReadFrame(Root("list", nodes), "current", true, active, fp);
+        void Advance(int milliseconds, WindowTextSnapshot snapshot)
+        {
+            now = now.AddMilliseconds(milliseconds);
+            session.ProcessSnapshot(snapshot, now, ref last);
+            session.ProcessSettled(now, ref last);
+        }
+        var a = User("first", "First question.");
+        var b = User("next", "The next question.");
+        string[] expected = similarSentences
+            ? ["The committee voted to keep the main library open on Fridays.",
+                "The committee voted to keep the main library open on Saturdays only during exam season.",
+                "The second result is ready."]
+            : ["The first result is ready.", "There is more in the first answer.", "The second result is ready."];
+        var reply = Assistant("a", Text(expected[0]), Text(expected[1]));
+        var next = Assistant("b", Text(expected[2]));
+        session.EstablishBaseline(Read(true, a), now);
+        Advance(100, Read(continuousGeneration, a, reply));
+        if (!early) Advance(2000, Read(false, a, reply));
+        if (inspection != Inspection.None)
+        {
+            Advance(2500, inspection == Inspection.ImagePreview
+                ? adapter.ReadModal("current", 50032, "Expanded image preview", "relative [--media-width:92vw]")
+                : adapter.ReadHistoryViewport("current", generating: false));
+            if (inspection != Inspection.ReturnOnNewPrompt) Advance(100, Read(false, a, reply));
+            if (queue.State.PendingItemCount != 2 || session.IsContextSuspended)
+                throw new InvalidOperationException($"Inspection interrupted queued speech during {inspection}.");
+        }
+        Advance(197, Read(true, a, reply, b));
+        Advance(100, Read(false, a, reply, b, next));
+        Advance(2000, Read(false, a, reply, b, next));
+        if (!published.SequenceEqual(expected)) throw new InvalidOperationException("A fresh prompt erased a settling answer.");
+        if (queue.State.PendingItemCount != expected.Length)
+            throw new InvalidOperationException($"Queued sentences lost after {inspection}, similar={similarSentences}.");
+        queue.Resume();
+        foreach (var sentence in expected)
+        {
+            if (await speech.TakeStartedAsync() != sentence) throw new InvalidOperationException("T3 turns played out of order.");
+            speech.Complete();
+        }
+    }
+
+    private static void CheckAgentPromptCards()
+    {
+        using var fp = new WindowTextFingerprinter();
+        var adapter = new T3ConversationAdapter();
+        var heading = Heading("Sender thread");
+        var sender = Node("label", "", "", 50020, [], heading.Text);
+        var card = Node("card", "flex w-full text-left", "button", 50000, [sender, Text("Private prompt.")]);
+        var prompt = Node("prompt", "text-message-foreground bg-message", "group", 50026, [heading, card]);
+        var reply = Assistant("reply", Text("Only this reply is eligible."));
+        WindowTextSnapshot Read(CachedCodexTranscriptNode label) =>
+            adapter.ReadFrame(Root("list", label, reply), "test", true, false, fp);
+        if (Read(prompt with { Children = [Heading("Unrelated"), card] }).Blocks.Count != 0)
+            throw new InvalidOperationException("An unverified sender became a prompt.");
+        var snapshot = Read(prompt);
+        if (snapshot.Blocks is not [{ Text: "Only this reply is eligible." }]
+            || snapshot.T3PromptHash != fp.CreateTextHash("Private prompt."))
+            throw new InvalidOperationException("Agent prompt lost its identity or leaked into T3 speech.");
+    }
+
+    private static void CheckLaunchedThreadRoutes()
+    {
+        const string env = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        const string route = "t3code://app/#/" + env + "/";
+        var id = new string('a', 64);
+        string Read(string suffix) => T3ConversationAdapter.GetThreadKey(route + suffix);
+        var expected = env + "/mcp:launch:" + id;
+        if (Read("mcp%3Alaunch%3A" + id) != expected || Read("mcp:launch:" + id + "?tab=1") != expected
+            || Read("mcp%3alaunch%3a" + id) != expected
+            || Read("mcp:launch:" + new string('b', 64)) == expected)
+            throw new InvalidOperationException("T3 launched conversation identity was missing or conflated.");
+        foreach (var other in new[] { "mcp:launch:" + id[1..], "mcp:launch:" + id + "f",
+            "mcp:launch:" + id[1..] + "z", "mcp%253Alaunch%253A" + id, "mcp:other:" + id,
+            "mcp:launch:" + id + "%2Fsettings", "mcp:launch:" + id + "/activity", "settings" })
+            if (Read(other).Length != 0) throw new InvalidOperationException("An unrelated route was accepted.");
     }
 
     private static void CheckTabSwitchReusesTimeline()
@@ -546,6 +694,50 @@ internal static class T3MonitoringChecks
             session.ProcessSnapshot(snapshot, now, ref lastChange, "fixture");
             session.ProcessSettled(now, ref lastChange);
         }
+    }
+
+    private static void CheckPartialHistoryDuringProgress()
+    {
+        var history = Enumerable.Range(1, 24)
+            .Select(i => $"Historical step {i} was checked against the original record and reported to the user.").ToArray();
+        var prior = User("prior", "Review the original report.");
+        var answer = Assistant("answer", Text(string.Join(' ', history)));
+        var current = User("current", "Review a different report.");
+        const string progress = "The new review has started with a separate set of documents.";
+        const string fresh = "There is a new result to report from the current review.";
+        var live = Assistant("live", Text(progress));
+        var next = Assistant("next", Text(fresh));
+        var excerpt = history.Skip(4).Take(15).ToArray();
+        var remounted = Assistant("rebuilt", Text(string.Join(' ', excerpt)));
+        foreach (var location in new[] { "before", "after", "only" })
+        {
+            using var fixture = new T3PlaybackFixture();
+            fixture.Attach(false, prior);
+            fixture.Feed(false, prior, answer);
+            fixture.Feed(false, prior, answer);
+            fixture.Feed(true, current, live);
+            if (!fixture.Spoken.SequenceEqual(history.Append(progress)))
+                throw new InvalidOperationException("Missing initial T3 history or progress.");
+            // The prompt scrolls out of the accessibility tree. One older
+            // reply returns with new row IDs and neither its beginning nor end.
+            CachedCodexTranscriptNode[] rows = location switch
+            {
+                "before" => [remounted, live, next],
+                "after" => [live, remounted, next],
+                _ => [remounted, next]
+            };
+            fixture.FeedAfter(TimeSpan.FromHours(6), true, rows);
+            fixture.Feed(true, rows);
+            if (!fixture.Spoken.SequenceEqual(history.Append(progress).Append(fresh)))
+                throw new InvalidOperationException($"T3 replayed a partial answer or lost live progress ({location}).");
+        }
+        using var recap = new T3PlaybackFixture();
+        recap.Attach(false, prior);
+        recap.Feed(false, prior, answer);
+        recap.Feed(false, prior, answer);
+        recap.Feed(true, User("quote", "Repeat the middle section."), remounted);
+        if (!recap.Spoken.SequenceEqual(history.Concat(excerpt)))
+            throw new InvalidOperationException("A confirmed T3 prompt could not quote an earlier passage.");
     }
 
     private static void CheckBulkReplayAcrossResponseCycles()
