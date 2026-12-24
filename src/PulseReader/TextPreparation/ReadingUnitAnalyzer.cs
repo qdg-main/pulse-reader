@@ -523,7 +523,7 @@ internal static class ReadingUnitAnalyzer
         while (end - start > MaximumUnitCharacters)
         {
             var preferredEnd = Math.Min(end, start + MaximumUnitCharacters);
-            var split = FindFallbackSplit(text, start, preferredEnd);
+            var split = FindFallbackSplit(text, start, preferredEnd, end);
             AddTrimmedCandidate(
                 text,
                 start,
@@ -538,7 +538,7 @@ internal static class ReadingUnitAnalyzer
         AddTrimmedCandidate(text, start, end, kind, confidence, units);
     }
 
-    private static int FindFallbackSplit(string text, int start, int preferredEnd)
+    private static int FindFallbackSplit(string text, int start, int preferredEnd, int end)
     {
         var minimumSplit = start + MaximumUnitCharacters / 2;
         for (var index = preferredEnd; index > minimumSplit; index--)
@@ -557,7 +557,9 @@ internal static class ReadingUnitAnalyzer
             }
         }
 
-        return preferredEnd;
+        // A hard split inside an address would turn the remaining IDs into
+        // ordinary prose. Keep that token together for the URL formatter.
+        return UrlSpeechFormatter.AdjustHardSplit(text, start, preferredEnd, end);
     }
 
     private static int ConsumeSentenceEnding(string text, int punctuationStart, int end)

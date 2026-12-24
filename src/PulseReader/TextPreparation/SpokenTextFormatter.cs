@@ -9,13 +9,16 @@ internal static partial class SpokenTextFormatter
 {
     internal const int EllipsisPauseMilliseconds = 450;
 
-    public static PreparedDocument Format(PreparedDocument document)
+    public static PreparedDocument Format(PreparedDocument document, bool isSelection = true)
     {
         ArgumentNullException.ThrowIfNull(document);
 
+        // Decide before formatting individual sentences. A link can occupy
+        // an entire reading unit while still being incidental to the selection.
+        var fullAddresses = isSelection && UrlSpeechFormatter.IsAddressSelection(document.OriginalText);
         var units = document.Units.Select(unit =>
         {
-            var formatted = FormatUnit(unit);
+            var formatted = FormatUnit(unit, fullAddresses);
             return formatted with
             {
                 SpokenText = TechnicalNumberFormatter.ProtectEmbeddedNumbers(formatted.SpokenText)
@@ -25,7 +28,7 @@ internal static partial class SpokenTextFormatter
         return document with { Units = Array.AsReadOnly(units) };
     }
 
-    private static ReadingUnit FormatUnit(ReadingUnit unit)
+    private static ReadingUnit FormatUnit(ReadingUnit unit, bool fullAddresses)
     {
         if (unit.Kind == ReadingUnitKind.CodeBlock)
         {
@@ -67,7 +70,7 @@ internal static partial class SpokenTextFormatter
             _ => unit.OriginalText
         };
 
-        return FormatText(unit, text);
+        return FormatText(unit, text, fullAddresses);
     }
 
     private static string AddSentenceBoundary(string text)
@@ -78,15 +81,14 @@ internal static partial class SpokenTextFormatter
             : trimmed + ".";
     }
 
-    private static ReadingUnit FormatText(ReadingUnit unit, string text)
+    private static ReadingUnit FormatText(ReadingUnit unit, string text, bool fullAddresses = false)
     {
         text = LineBreakPattern().Replace(text, " ");
         text = ContractionApostrophePattern().Replace(text, "'");
-        text = TitleFormatter.Apply(text);
-
         var protectedLiterals = new List<string>();
+        text = ProtectLinks(text, fullAddresses, protectedLiterals);
+        text = TitleFormatter.Apply(text);
         text = ProtectLiterals(text, EmailPattern(), SpeakEmail, protectedLiterals);
-        text = ProtectLiterals(text, UrlPattern(), SpeakUrl, protectedLiterals);
         text = ProtectLiterals(text, WindowsPathPattern(), SpeakFileIdentifier, protectedLiterals);
         text = ProtectLiterals(text, BareFilenamePattern(), SpeakFileIdentifier, protectedLiterals);
         text = ProtectLiterals(text, VersionPattern(), TechnicalNumberFormatter.SpeakVersion, protectedLiterals);
@@ -276,11 +278,16 @@ internal static partial class SpokenTextFormatter
             : char.ToUpperInvariant(value[0]) + value[1..];
     }
 
-    private static string ApplyLexicalFormatting(string text) =>
-        PronunciationDictionary.Apply(
+    private static string ApplyLexicalFormatting(string text)
+    {
+        var literals = new List<string>();
+        text = ProtectLinks(text, false, literals);
+        var formatted = PronunciationDictionary.Apply(
             FourDigitNumberFormatter.Apply(
                 OpaqueIdentifierFormatter.Apply(
                     MeasurementUnitFormatter.Apply(TitleFormatter.Apply(text)))));
+        return RestoreLiterals(formatted, literals);
+    }
 
     private static string SpeakEmail(string value)
     {
@@ -302,15 +309,9 @@ internal static partial class SpokenTextFormatter
         return SpacePattern().Replace(result.ToString(), " ").Trim();
     }
 
-    private static string SpeakUrl(string value) =>
-        SpacePattern().Replace(
-            value
-                .Replace("://", " colon ", StringComparison.Ordinal)
-                .Replace("-", " dash ", StringComparison.Ordinal)
-                .Replace("?", " question mark ", StringComparison.Ordinal)
-                .Replace("=", " equals ", StringComparison.Ordinal)
-                .Replace("&", " and ", StringComparison.Ordinal),
-            " ");
+    private static string ProtectLinks(string text, bool fullAddresses, List<string> literals) =>
+        ProtectLiterals(UrlSpeechFormatter.KeepLabels(text), UrlSpeechFormatter.AddressPattern(),
+            value => UrlSpeechFormatter.Speak(value, fullAddresses), literals);
 
     private static string SpeakFileIdentifier(string value)
     {
@@ -575,9 +576,6 @@ internal static partial class SpokenTextFormatter
 
     [GeneratedRegex(@"\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase)]
     private static partial Regex EmailPattern();
-
-    [GeneratedRegex(@"\bhttps?://[^\s]+", RegexOptions.IgnoreCase)]
-    private static partial Regex UrlPattern();
 
     [GeneratedRegex(
         @"\b[A-Z]:\\(?:[^\\\r\n]+\\)*[^\\\r\n]+\.(?:exe|dll|json|md|txt|onnx|wav|cs|ps1|py|sql)\b",

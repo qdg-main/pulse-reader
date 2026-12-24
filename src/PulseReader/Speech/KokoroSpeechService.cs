@@ -28,7 +28,7 @@ internal sealed class KokoroSpeechService :
     private KokoroTTS? _engine;
     private KokoroPlaybackSession? _currentSession;
     private KokoroPlaybackPlan? _currentPlan;
-    private int? _progressiveBoundaryUnitIndex;
+    private bool _buildingPlan;
     private int _lastBackTargetUnitIndex = -1;
     private long _lastBackTimestamp;
     private SpeechPlaybackState _state;
@@ -132,23 +132,17 @@ internal sealed class KokoroSpeechService :
 
         try
         {
-            var prepared = await Task.Run(
-                request.Prepare,
-                requestToken);
-            IReadOnlyList<ContextualPronunciationTarget> contextualTargets =
-                Array.Empty<ContextualPronunciationTarget>();
-            ChannelReader<ContextualPronunciationProgress>? contextualProgress = null;
-            if (settings.ContextualPronunciationEnabled
-                && _contextualPronunciation is not null)
+            var (prepared, contextualTargets) = await Task.Run(() =>
             {
-                contextualTargets = ContextualPronunciationRules.FindTargets(prepared);
-                if (contextualTargets.Count > 0)
-                {
-                    contextualProgress = StartContextualProgress(
-                        prepared,
-                        requestToken);
-                }
-            }
+                var document = request.Prepare();
+                requestToken.ThrowIfCancellationRequested();
+                var targets = settings.ContextualPronunciationEnabled && _contextualPronunciation is not null
+                    ? ContextualPronunciationRules.FindTargets(document)
+                    : Array.Empty<ContextualPronunciationTarget>();
+                return (document, targets);
+            }, requestToken);
+            var contextualProgress = contextualTargets.Count > 0
+                ? StartContextualProgress(prepared, requestToken) : null;
 
             var engineTask = _engineLoad.GetAsync(requestToken);
             var voiceTask = Task.Run(
@@ -157,80 +151,18 @@ internal sealed class KokoroSpeechService :
             var engine = await engineTask;
             var voice = await voiceTask;
             var pipeline = CreatePipelineConfig(settings.Speed);
-            var deterministicPlan = await Task.Run(
-                () => CreatePlaybackPlan(prepared, voice, pipeline),
-                requestToken);
-
-            if (contextualProgress is not null)
-            {
-                var firstContextualUnit = contextualTargets[0].UnitIndex;
-                var initialPlan = deterministicPlan;
-                var initialEndUnit = firstContextualUnit;
-                var initialSegments = deterministicPlan.CreateSegmentsBeforeUnit(initialEndUnit);
-                var initialSegmentsComplete = false;
-
-                if (initialSegments.Count == 0)
-                {
-                    var firstProgress = await contextualProgress.ReadAsync(
-                        requestToken);
-                    initialPlan = await Task.Run(
-                        () => CreatePlaybackPlan(firstProgress.Document, voice, pipeline),
-                        requestToken);
-                    initialEndUnit = GetResolvedRangeEnd(
-                        contextualTargets,
-                        firstProgress,
-                        initialPlan.UnitCount);
-                    initialSegments = initialPlan.CreateSegmentsBetweenUnits(0, initialEndUnit);
-                    initialSegmentsComplete = firstProgress.IsFinal;
-                }
-
-                if (initialSegments.Count > 0)
-                {
-                    session = new KokoroPlaybackSession(
-                        engine,
-                        voice,
-                        initialSegments,
-                        pipeline,
-                        settings.Volume / 100f,
-                        segmentsComplete: initialSegmentsComplete);
-                    if (!TryActivateSession(
-                            session,
-                            initialPlan,
-                            requestCancellation,
-                            initialSegmentsComplete ? null : initialEndUnit))
-                    {
-                        return SpeechStartResult.CanceledResult;
-                    }
-
-                    if (!initialSegmentsComplete)
-                    {
-                        _ = AppendContextualProgressAsync(
-                            contextualProgress,
-                            contextualTargets,
-                            initialPlan,
-                            initialEndUnit,
-                            voice,
-                            pipeline,
-                            session,
-                            requestCancellation);
-                    }
-
-                    return SpeechStartResult.Success();
-                }
-            }
-
-            var plan = deterministicPlan;
+            var builder = new KokoroPlanBuilder(prepared, voice, pipeline, contextualTargets, contextualProgress);
+            var opening = await builder.NextAsync(requestToken);
             requestToken.ThrowIfCancellationRequested();
-            session = new KokoroPlaybackSession(
-                engine,
-                voice,
-                plan.Segments,
-                pipeline,
-                settings.Volume / 100f);
-            if (!TryActivateSession(session, plan, requestCancellation))
-            {
+            var segments = new List<KokoroPlaybackSegment>(opening);
+            var plan = new KokoroPlaybackPlan(segments, builder.NavigationCount);
+            session = new KokoroPlaybackSession(engine, voice, opening, pipeline, settings.Volume / 100f,
+                segmentsComplete: builder.Complete);
+            if (!TryActivateSession(session, plan, requestCancellation, !builder.Complete))
                 return SpeechStartResult.CanceledResult;
-            }
+
+            if (!builder.Complete)
+                _ = AppendBatchesAsync(builder, segments, session, requestToken);
 
             return SpeechStartResult.Success();
         }
@@ -264,7 +196,7 @@ internal sealed class KokoroSpeechService :
         KokoroPlaybackSession session,
         KokoroPlaybackPlan plan,
         CancellationTokenSource requestCancellation,
-        int? progressiveBoundaryUnitIndex = null)
+        bool buildingPlan)
     {
         session.StateChanged += OnSessionStateChanged;
         session.PlaybackFailed += OnSessionPlaybackFailed;
@@ -284,7 +216,7 @@ internal sealed class KokoroSpeechService :
 
             _currentSession = session;
             _currentPlan = plan;
-            _progressiveBoundaryUnitIndex = progressiveBoundaryUnitIndex;
+            _buildingPlan = buildingPlan;
         }
 
         session.Start();
@@ -301,7 +233,7 @@ internal sealed class KokoroSpeechService :
                 SingleReader = true,
                 SingleWriter = true
             });
-        _ = ProduceContextualProgressAsync(document, channel.Writer, cancellationToken);
+        _ = Task.Run(() => ProduceContextualProgressAsync(document, channel.Writer, cancellationToken));
         return channel.Reader;
     }
 
@@ -323,161 +255,45 @@ internal sealed class KokoroSpeechService :
                 cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception)
         {
-            // Progress snapshots are cumulative. If the channel is full the
-            // consumer finishes from its latest valid deterministic plan.
-            writer.TryWrite(new ContextualPronunciationProgress(latestDocument, -1, true));
+            // If the channel is full the reader can still finish from the
+            // last cumulative update once the channel closes.
+            if (!cancellationToken.IsCancellationRequested)
+                writer.TryWrite(new ContextualPronunciationProgress(latestDocument, -1, true));
         }
         finally { writer.TryComplete(); }
     }
 
-    private async Task AppendContextualProgressAsync(
-        ChannelReader<ContextualPronunciationProgress> progressReader,
-        IReadOnlyList<ContextualPronunciationTarget> contextualTargets,
-        KokoroPlaybackPlan deterministicPlan,
-        int nextUnitIndex,
-        KokoroVoice voice,
-        KokoroTTSPipelineConfig pipeline,
-        KokoroPlaybackSession session,
-        CancellationTokenSource requestCancellation)
+    private async Task AppendBatchesAsync(KokoroPlanBuilder builder, List<KokoroPlaybackSegment> segments,
+        KokoroPlaybackSession session, CancellationToken token)
     {
-        var fallbackPlan = deterministicPlan;
         try
         {
-            await foreach (var progress in progressReader.ReadAllAsync(requestCancellation.Token))
+            while (!builder.Complete)
             {
-                var completedPlan = await Task.Run(
-                    () => CreatePlaybackPlan(progress.Document, voice, pipeline),
-                    requestCancellation.Token);
-                fallbackPlan = completedPlan;
-                var rangeEnd = GetResolvedRangeEnd(
-                    contextualTargets,
-                    progress,
-                    completedPlan.UnitCount);
-                if (rangeEnd <= nextUnitIndex)
-                {
-                    continue;
-                }
-
-                var resolvedSegments = completedPlan.CreateSegmentsBetweenUnits(
-                    nextUnitIndex,
-                    rangeEnd);
+                var batch = await builder.NextAsync(token).ConfigureAwait(false);
                 lock (_playbackMutationLock)
                 {
                     lock (_stateLock)
                     {
-                        if (!ReferenceEquals(_requestCancellation, requestCancellation)
-                            || !ReferenceEquals(_currentSession, session)
-                            || requestCancellation.IsCancellationRequested)
-                        {
-                            return;
-                        }
+                        if (token.IsCancellationRequested || !ReferenceEquals(session, _currentSession)) return;
+                        segments.AddRange(batch);
+                        _currentPlan = new KokoroPlaybackPlan(segments, builder.NavigationCount);
+                        _buildingPlan = !builder.Complete;
                     }
-
-                    if (resolvedSegments.Count == 0
-                        || !session.TryAppendSegments(
-                            resolvedSegments,
-                            markComplete: progress.IsFinal))
-                    {
-                        session.Stop();
-                        return;
-                    }
-
-                    lock (_stateLock)
-                    {
-                        if (!ReferenceEquals(_requestCancellation, requestCancellation)
-                            || !ReferenceEquals(_currentSession, session))
-                        {
-                            return;
-                        }
-
-                        _currentPlan = completedPlan;
-                        _progressiveBoundaryUnitIndex = progress.IsFinal ? null : rangeEnd;
-                    }
+                    if (!session.TryAppendSegments(batch, markComplete: builder.Complete)) return;
                 }
-
-                nextUnitIndex = rangeEnd;
-                if (progress.IsFinal)
-                {
-                    return;
-                }
+                SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             }
-
-            AppendDeterministicProgressFallback(
-                fallbackPlan,
-                nextUnitIndex,
-                session,
-                requestCancellation);
         }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            AppendDeterministicProgressFallback(
-                fallbackPlan,
-                nextUnitIndex,
-                session,
-                requestCancellation);
+            // Once playback has begun a backend retry would repeat the opening.
+            // End only the session whose preparation failed.
+            session.FailPreparation();
         }
-    }
-
-    private void AppendDeterministicProgressFallback(
-        KokoroPlaybackPlan deterministicPlan,
-        int nextUnitIndex,
-        KokoroPlaybackSession session,
-        CancellationTokenSource requestCancellation)
-    {
-        lock (_playbackMutationLock)
-        {
-            var remainingSegments = deterministicPlan.CreateSegmentsFromUnit(nextUnitIndex);
-            lock (_stateLock)
-            {
-                if (!ReferenceEquals(_requestCancellation, requestCancellation)
-                    || !ReferenceEquals(_currentSession, session)
-                    || requestCancellation.IsCancellationRequested)
-                {
-                    return;
-                }
-            }
-
-            if (remainingSegments.Count == 0
-                || !session.TryAppendSegments(remainingSegments, markComplete: true))
-            {
-                session.Stop();
-                return;
-            }
-
-            lock (_stateLock)
-            {
-                if (!ReferenceEquals(_requestCancellation, requestCancellation)
-                    || !ReferenceEquals(_currentSession, session))
-                {
-                    return;
-                }
-
-                _currentPlan = deterministicPlan;
-                _progressiveBoundaryUnitIndex = null;
-            }
-        }
-    }
-
-    private static int GetResolvedRangeEnd(
-        IReadOnlyList<ContextualPronunciationTarget> targets,
-        ContextualPronunciationProgress progress,
-        int unitCount)
-    {
-        if (progress.IsFinal)
-        {
-            return unitCount;
-        }
-
-        return targets
-            .Select(target => target.UnitIndex)
-            .Distinct()
-            .First(unitIndex => unitIndex > progress.ResolvedUnitIndex);
     }
 
     internal static KokoroVoice CreateVoice(KokoroSpeechSettings settings)
@@ -536,10 +352,20 @@ internal sealed class KokoroSpeechService :
         ArgumentNullException.ThrowIfNull(voice);
         ArgumentNullException.ThrowIfNull(pipeline);
 
+        var plan = TokenizeChunks(prepared.BuildNavigableSpeechChunks(), voice, pipeline, 0, CancellationToken.None);
+        if (plan.Segments.Count == 0)
+            throw new InvalidOperationException("Kokoro preparation produced no speakable text.");
+        return new KokoroPlaybackPlan(plan.Segments, plan.NextIndex);
+    }
+
+    internal static (IReadOnlyList<KokoroPlaybackSegment> Segments, int NextIndex) TokenizeChunks(
+        IReadOnlyList<PreparedNavigableSpeechChunk> chunks, KokoroVoice voice, KokoroTTSPipelineConfig pipeline,
+        int navigationUnitIndex, CancellationToken token)
+    {
         var segments = new List<KokoroPlaybackSegment>();
-        var navigationUnitIndex = 0;
-        foreach (var chunk in prepared.BuildNavigableSpeechChunks())
+        foreach (var chunk in chunks)
         {
+            token.ThrowIfCancellationRequested();
             var chunkText = RemoveUnsupportedTokenizerSymbols(chunk.Text).Trim();
             if (chunkText.Length == 0)
             {
@@ -554,6 +380,8 @@ internal sealed class KokoroSpeechService :
             var chunkCues = new List<(int UnitIndex, int TokenOffset)>();
             foreach (var unit in chunk.Units)
             {
+                token.ThrowIfCancellationRequested();
+                if (unit.SpokenLength == 0) continue;
                 var prefix = RemoveUnsupportedTokenizerSymbols(
                     chunk.Text[..Math.Clamp(unit.SpokenStart, 0, chunk.Text.Length)]).Trim();
                 var prefixTokens = prefix.Length == 0
@@ -597,12 +425,7 @@ internal sealed class KokoroSpeechService :
             }
         }
 
-        if (segments.Count == 0)
-        {
-            throw new InvalidOperationException("Kokoro preparation produced no speakable text.");
-        }
-
-        return new KokoroPlaybackPlan(segments, navigationUnitIndex);
+        return (segments, navigationUnitIndex);
     }
 
     private static int CommonPrefixLength(IReadOnlyList<int> left, IReadOnlyList<int> right)
@@ -747,9 +570,9 @@ internal sealed class KokoroSpeechService :
                 }
 
                 return new PlaybackNavigationState(
-                    (_progressiveBoundaryUnitIndex ?? _currentPlan.UnitCount) > 0,
+                    _currentPlan.UnitCount > 0,
                     _currentSession.CurrentNavigationUnitIndex,
-                    _progressiveBoundaryUnitIndex ?? _currentPlan.UnitCount);
+                    _currentPlan.UnitCount);
             }
         }
     }
@@ -817,22 +640,8 @@ internal sealed class KokoroSpeechService :
                     return false;
                 }
 
-                if (_progressiveBoundaryUnitIndex is int progressiveBoundary)
-                {
-                    if (unitIndex >= progressiveBoundary)
-                    {
-                        return false;
-                    }
-
-                    var prefixSegments = _currentPlan.CreateSegmentsBeforeUnit(progressiveBoundary);
-                    var prefixPlan = new KokoroPlaybackPlan(prefixSegments, progressiveBoundary);
-                    segments = prefixPlan.CreateSegmentsFromUnit(unitIndex);
-                    segmentsComplete = false;
-                }
-                else
-                {
-                    segments = _currentPlan.CreateSegmentsFromUnit(unitIndex);
-                }
+                segments = _currentPlan.CreateSegmentsFromUnit(unitIndex);
+                segmentsComplete = !_buildingPlan;
 
                 if (segments.Count == 0)
                 {
@@ -998,7 +807,7 @@ internal sealed class KokoroSpeechService :
     private void ClearPlaybackPlanLocked()
     {
         _currentPlan = null;
-        _progressiveBoundaryUnitIndex = null;
+        _buildingPlan = false;
         ResetBackSequenceLocked();
     }
 

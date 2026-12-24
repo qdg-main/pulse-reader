@@ -62,6 +62,7 @@ internal static class ReadingAreaChecks
         CheckRollingFeed();
         CheckStructuredChat();
         await CheckIndependentPostsAsync();
+        await CheckLinkPlaybackAsync();
         CheckIncomingPostDuringSubmission();
         CheckLongRunningFeed();
         CheckTurnBoundary();
@@ -339,6 +340,28 @@ internal static class ReadingAreaChecks
         Require(separate.Count == 2 && echo.Filter(frame,
             [new("These are separate posts.", true, true, "i")], now).Count == 0,
             "Echo filtering combined separate posts or read the user's own submission.");
+    }
+
+    private static async Task CheckLinkPlaybackAsync()
+    {
+        const string url = "https://discord.com/channels/123456789012345678/987654321012345678";
+        using var speech = new WindowMonitoringChecks.ControlledSpeechService { PrepareRequests = true };
+        using var queue = new MonitoringSpeechQueue(speech);
+        queue.EnqueueManualSelection(url);
+        Require((await speech.TakeStartedAsync()).Contains("one two three four five six seven eight nine"),
+            "A deliberately selected URL lost its address during monitoring.");
+        queue.EnqueueCompletedResponse(url);
+        speech.Complete();
+        Require(await speech.TakeStartedAsync() == "Discord link", "A queued URL was treated as a manual selection.");
+        speech.Complete();
+
+        var tracker = new DiscordMessageTracker();
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(1420070400000L);
+        tracker.EstablishBaseline(new([]), now);
+        tracker.Observe(new([new("chat-messages-1-2", "Alice. " + url, DiscreteAuthorPrefixLength: 7)]), now);
+        var post = tracker.TakeReady(now.AddSeconds(1)).Single();
+        Require(post.Prepare().BuildSpokenText() == "Alice. Discord link",
+            "Discord attribution or link preparation was lost.");
     }
 
     private static void CheckIncomingPostDuringSubmission()

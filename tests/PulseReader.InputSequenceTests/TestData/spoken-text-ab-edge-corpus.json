@@ -23,9 +23,9 @@
     "id": "url-query-punctuation",
     "category": "Literal identifiers",
     "title": "URL path and query punctuation",
-    "rationale": "Makes the scheme colon, path dash, and query separators audible only inside a detected URL.",
+    "rationale": "Preserve short meaningful query parameters and audible path separators.",
     "originalText": "Open https://example.com/pulse-reader/docs?voice=heart&speed=1 for the current instructions.",
-    "expectedPreparedText": "Open https colon example.com/pulse dash reader/docs question mark voice equals heart and speed equals 1 for the current instructions.",
+    "expectedPreparedText": "Open example dot com slash pulse dash reader slash docs question mark voice equals heart and speed equals 1 for the current instructions.",
     "expectChange": true,
     "expectedPauseMilliseconds": 0
   },

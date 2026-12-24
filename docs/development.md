@@ -264,7 +264,20 @@ dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSeque
 
 The cancellation check keeps one Kokoro model instance loaded, uses silent playback, cancels a long selection during later-segment inference, verifies that speech can restart promptly, and reports process memory before and after cancellation.
 
-Pulse Reader follows KokoroSharp's original segmentation policy, up to 200 tokens for the first segment and 510 thereafter. Listening tests found it more fluid than the experimental 100-token policy.
+Kokoro formats the selection once so links, quotations and tables retain their
+context. For selections longer than 900 characters or 12 reading units, it
+prepares a small opening first. Later batches share the same playback session
+and navigation indices. Each batch ends at a reading-unit boundary and waits
+for any unresolved contextual pronunciation. Within each batch KokoroSharp
+uses its normal segmentation limits of 200 tokens initially and 510 thereafter.
+
+With Kokoro already installed, run the muted long-selection check to measure
+the time from a speech request to the first playback event. It also exercises
+pause, navigation, cancellation and restart as new batches become available.
+
+```powershell
+dotnet run --project tests/PulseReader.InputSequenceTests/PulseReader.InputSequenceTests.csproj --configuration Release -- --kokoro-long-selection-check
+```
 
 ## Text-preparation listening corpus
 

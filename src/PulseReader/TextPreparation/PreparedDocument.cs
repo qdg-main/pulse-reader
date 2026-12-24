@@ -37,7 +37,10 @@ internal sealed record PreparedDocument(
             .Select(chunk => new PreparedSpeechChunk(chunk.Text, chunk.PauseAfterMilliseconds))
             .ToArray();
 
-    public IReadOnlyList<PreparedNavigableSpeechChunk> BuildNavigableSpeechChunks()
+    public IReadOnlyList<PreparedNavigableSpeechChunk> BuildNavigableSpeechChunks() =>
+        BuildNavigableSpeechChunks(0, Units.Count);
+
+    internal IReadOnlyList<PreparedNavigableSpeechChunk> BuildNavigableSpeechChunks(int start, int end)
     {
         if (Units.Count == 0)
         {
@@ -54,12 +57,13 @@ internal sealed record PreparedDocument(
         }
 
         var chunks = new List<PreparedNavigableSpeechChunk>();
-        var current = new StringBuilder(OriginalText.Length);
+        var current = new StringBuilder();
         var currentUnits = new List<PreparedNavigationUnit>();
-        var sourcePosition = 0;
-        ReadingUnit? previousUnit = null;
-        foreach (var unit in Units)
+        ReadingUnit? previousUnit = start == 0 ? null : Units[start - 1];
+        var sourcePosition = previousUnit?.SourceRange.End ?? 0;
+        for (var i = start; i < end; i++)
         {
+            var unit = Units[i];
             AppendSourceSeparator(current, sourcePosition, unit.SourceRange.Start, previousUnit, unit);
             var spokenStart = current.Length;
             current.Append(unit.SpokenText);
@@ -79,7 +83,8 @@ internal sealed record PreparedDocument(
             AddChunk(chunks, current, currentUnits, unit.PauseAfterMilliseconds);
         }
 
-        current.Append(OriginalText, sourcePosition, OriginalText.Length - sourcePosition);
+        if (end == Units.Count)
+            current.Append(OriginalText, sourcePosition, OriginalText.Length - sourcePosition);
         AddChunk(chunks, current, currentUnits, 0);
         return chunks;
     }

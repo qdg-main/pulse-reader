@@ -200,6 +200,14 @@ Pulse Reader processes every approved occurrence in the selection. Playback begi
 
 An unpinned bar anchors near the bottom center of the source window when Windows exposes usable window bounds. Otherwise, it uses the bottom center of the active monitor. Dragging changes the position for the current playback session. Pinning inside the source window keeps the same relative window position on later reads; pinning outside it keeps the same relative monitor position. A visible bar does not follow a window that moves or resizes. If the window changes, Pulse Reader only recalculates the saved relationship after the bar is deliberately dragged.
 
+## Reading web links
+
+Select an address on its own to hear it in full. You can also select several addresses together. Pulse Reader makes this decision for the whole selection, so a link on a separate line inside a longer passage still counts as part of that passage.
+
+In prose and monitored messages, Pulse Reader reads the label of a named Markdown link. It can also skip a long destination in parentheses after a label. A short address such as `https://example.com/help` becomes “example dot com slash help”. Long addresses, tracking parameters and strings of IDs usually become a short cue such as “Discord link” or “link to example dot com”.
+
+These rules use the text supplied by the application. If the application supplies only the label, select the address itself to hear the destination. The rules work locally with both speech engines and leave the source text unchanged.
+
 ## Window monitoring
 
 See the [supported applications](../README.md#supported-applications) for an overview. Other applications may work through Windows UI Automation, but compatibility is not guaranteed. You can [request support or contribute an integration](../README.md#request-or-contribute-support-for-another-application).

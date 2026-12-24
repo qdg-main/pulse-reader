@@ -614,6 +614,11 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             return;
         }
 
+        if (args is ["--kokoro-long-selection-check"])
+        {
+            await LongSelectionChecks.RunAsync();
+            return;
+        }
         if (args.Contains("--kokoro-smoke", StringComparer.OrdinalIgnoreCase))
         {
             await KokoroSynthesisChecks.RunAsync();

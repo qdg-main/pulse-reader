@@ -487,7 +487,7 @@ internal static class KokoroSynthesisChecks
             .GetField("_currentSession", BindingFlags.Instance | BindingFlags.NonPublic)
             ?.GetValue(speech);
 
-    private sealed class DelayedContextualProcessor : IContextualPronunciationProcessor
+    internal sealed class DelayedContextualProcessor : IContextualPronunciationProcessor
     {
         private readonly TaskCompletionSource _started = new(
             TaskCreationOptions.RunContinuationsAsynchronously);

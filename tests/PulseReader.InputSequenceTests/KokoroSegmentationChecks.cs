@@ -49,6 +49,7 @@ internal static class KokoroSegmentationChecks
         CheckNavigationPlan(voice);
         CheckNumberedListNavigation(voice);
         CheckNavigationFadeIn();
+        LongSelectionChecks.CheckBatchesAsync().GetAwaiter().GetResult();
 
         Console.WriteLine(
             $"PASS: Kokoro uses the original segmentation policy across {segments.Count} segments "

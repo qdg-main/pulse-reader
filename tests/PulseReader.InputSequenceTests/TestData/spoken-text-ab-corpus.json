@@ -120,9 +120,9 @@
     "id": "url-control",
     "category": "Literal identifiers",
     "title": "Web address control",
-    "rationale": "Makes the URL scheme colon and path dash audible without spelling out the structural slashes.",
+    "rationale": "Read a short address in prose with audible domain and path separators.",
     "originalText": "Open https://example.com/pulse-reader/docs for details.",
-    "expectedPreparedText": "Open https colon example.com/pulse dash reader/docs for details.",
+    "expectedPreparedText": "Open example dot com slash pulse dash reader slash docs for details.",
     "expectChange": true
   },
   {

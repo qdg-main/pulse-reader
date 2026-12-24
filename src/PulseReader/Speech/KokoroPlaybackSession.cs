@@ -19,6 +19,7 @@ internal sealed class KokoroPlaybackSession : IDisposable
     private int _generation;
     private int _currentNavigationUnitIndex;
     private bool _segmentsComplete;
+    private bool _waitingForSegments;
     private bool _disposed;
 
     public KokoroPlaybackSession(
@@ -162,6 +163,7 @@ internal sealed class KokoroPlaybackSession : IDisposable
             _segments.AddRange(segments);
             _segmentsComplete = segmentsComplete;
             _nextSegmentIndex = 0;
+            _waitingForSegments = false;
             _currentNavigationUnitIndex = startingNavigationUnitIndex;
             _pauseOnStart = pauseOnStart;
             _state = SpeechPlaybackState.Preparing;
@@ -194,7 +196,10 @@ internal sealed class KokoroPlaybackSession : IDisposable
 
             _segments.AddRange(segments);
             _segmentsComplete = markComplete;
-            shouldQueue = _pendingJobs.Count == 0 && _nextSegmentIndex < _segments.Count;
+            // A finished inference may already be waiting in the audio queue.
+            // Only resume production here if playback actually ran out of work.
+            shouldQueue = _waitingForSegments && _nextSegmentIndex < _segments.Count;
+            if (shouldQueue) _waitingForSegments = false;
         }
 
         if (shouldQueue)
@@ -208,6 +213,8 @@ internal sealed class KokoroPlaybackSession : IDisposable
     internal PlaybackOutcome Outcome { get; private set; }
 
     public void Stop() => StopCore(PlaybackOutcome.Stopped);
+
+    internal void FailPreparation() => StopCore(PlaybackOutcome.Failed);
 
     private void StopCore(PlaybackOutcome outcome)
     {
@@ -248,10 +255,10 @@ internal sealed class KokoroPlaybackSession : IDisposable
 
         lock (_stateLock)
         {
-            if (_disposed
-                || _state == SpeechPlaybackState.Idle
-                || _nextSegmentIndex >= _segments.Count)
+            if (_disposed || _state == SpeechPlaybackState.Idle) return;
+            if (_nextSegmentIndex >= _segments.Count)
             {
+                _waitingForSegments = !_segmentsComplete;
                 return;
             }
 

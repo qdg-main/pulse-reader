@@ -63,9 +63,9 @@
     "id": "url-dash",
     "category": "Literal identifiers",
     "title": "Dash inside a URL",
-    "rationale": "Expands the scheme colon and path dash Kokoro omitted while retaining the otherwise acceptable URL reading.",
+    "rationale": "Keep the path dash audible when shortening a web address in prose.",
     "originalText": "Open https://example.com/pulse-reader/docs for details.",
-    "expectedPreparedText": "Open https colon example.com/pulse dash reader/docs for details.",
+    "expectedPreparedText": "Open example dot com slash pulse dash reader slash docs for details.",
     "expectChange": true,
     "expectedPauseMilliseconds": 0
   },

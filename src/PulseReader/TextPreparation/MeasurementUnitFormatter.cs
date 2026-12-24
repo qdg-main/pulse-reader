@@ -71,8 +71,17 @@ internal static class MeasurementUnitFormatter
     private static readonly IReadOnlyDictionary<string, UnitDefinition> DefinitionsBySymbol =
         Definitions.ToDictionary(definition => definition.Symbol, StringComparer.Ordinal);
 
-    private static readonly Regex QuantityUnitPattern = new(
-        "(?<![\\p{L}\\p{N}_])(?<quantity>\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?<unit>"
+    // Match a numbered reference before looking for units inside it. Keep
+    // the label local to its list, ending at the last compact suffix (3B).
+    private const string NumberedReference =
+        @"(?i:\b(?:parts?|sections?|chapters?|steps?|phases?|stages?|categor(?:y|ies)|"
+        + @"options?|figures?|appendix|appendices|appendixes|questions?)\s+"
+        + @"(?:\d+[a-z]?(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[-–/&]\s*))*"
+        + @"\d+[a-z]\b)";
+
+    private static readonly Regex ReferenceOrQuantityUnitPattern = new(
+        NumberedReference + "|"
+        + "(?<![\\p{L}\\p{N}_])(?<quantity>\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?<unit>"
         + string.Join(
             '|',
             Definitions
@@ -118,7 +127,8 @@ internal static class MeasurementUnitFormatter
             return feet + (IsNumericallySingular(feet) ? " foot " : " feet ")
                 + inches + (IsNumericallySingular(inches) ? " inch" : " inches");
         });
-        return QuantityUnitPattern.Replace(text, match => ReplaceMeasurement(text, match));
+        return ReferenceOrQuantityUnitPattern.Replace(text, match =>
+            match.Groups["unit"].Success ? ReplaceMeasurement(text, match) : match.Value);
     }
 
     private static string ReplaceMeasurement(string text, Match match)
