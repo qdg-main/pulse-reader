@@ -39,7 +39,11 @@ internal sealed record WindowTextSnapshot(
     bool T3StartsContinuation = false,
     bool T3CapturePaused = false,
     bool PreviousReplyConfirmed = false,
-    bool T3PromptVisible = false)
+    bool T3PromptVisible = false,
+    // Null uses normal deltas, zero is an unanchored redraw, and a positive
+    // length is the surviving suffix of the previous working block.
+    int? T3WorkingOverlap = null,
+    bool T3TrimmedHistory = false)
 {
     internal static WindowTextSnapshot Unavailable => new([], Context: new(""));
     internal bool IsGenericFeed => Context?.ViewKey.StartsWith("generic:", StringComparison.Ordinal) == true;

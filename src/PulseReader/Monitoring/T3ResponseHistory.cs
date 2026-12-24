@@ -163,6 +163,18 @@ internal sealed class T3ResponseHistory
         return retained;
     }
 
+    public int KnownRemountedPrefixLength(string response, string text, WindowTextFingerprinter fingerprinter)
+    {
+        // After losing all live rows, only accept a trailing update if the
+        // entire preceding passage is positively identified as older speech.
+        var end = text.LastIndexOf('\n');
+        if (end <= 0 || _publishedUnits.Count == 0 || !ShouldCheckHistoricalOpening(response)) return 0;
+        var accumulator = new WindowTextAccumulator();
+        accumulator.Append(new(text[..end], true, true, response + ":working"));
+        var units = accumulator.TakeCompletedUnits(flushIncomplete: true);
+        return units.Count > 0 && FilterRemountedPassages(response, units, fingerprinter).Count == 0 ? end : 0;
+    }
+
     // When the prompt is out of view the provider can insert a slice of one
     // older response anywhere in the working text, even as a pure append.
     // Require consecutive, exact published sentences from that response.

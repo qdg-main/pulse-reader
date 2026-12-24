@@ -77,6 +77,8 @@ internal static class T3MonitoringChecks
         CheckHistoricalOpeningOnWorkingRedraw();
         CheckBulkReplayAcrossResponseCycles();
         CheckPartialHistoryDuringProgress();
+        CheckUnseenHistoryDuringProgress();
+        CheckDisjointWorkingRedraw();
         CheckOneWordOnWorkingRedraw();
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: true);
         CheckRestoredThreadDoesNotReplayCompletedReply(sawWorkingUpdate: false);
@@ -95,6 +97,7 @@ internal static class T3MonitoringChecks
         CheckImagePreviewPreservesFinalPlayback();
         CheckFreshVerbatimRecap();
         CheckRevisedProgress();
+        CheckFinalRecoveredWithProgress();
         await CheckQueuedRepliesAsync(early: true);
         await CheckQueuedRepliesAsync(early: false);
         await CheckQueuedRepliesAsync(early: true, continuousGeneration: true);
@@ -107,6 +110,54 @@ internal static class T3MonitoringChecks
 
         WindowTextSnapshot Read(string key, bool generating, params CachedCodexTranscriptNode[] nodes)
             => adapter.ReadFrame(Root(key, nodes), key, atLiveEdge: true, generating, fingerprint);
+    }
+
+    private static void CheckFinalRecoveredWithProgress()
+    {
+        const string progress = "I will check the results and report back.";
+        const string first = "We have finished the first three stages of the work.";
+        const string second = "The remaining two stages are still being planned.";
+        const string ending = "This is the final recommendation.";
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var adapter = new T3ConversationAdapter();
+        var prompt = User("question", "Summarize the stages.");
+        var update = Assistant("progress", Text(progress));
+        var published = new List<MonitoredTextEventArgs>();
+        session.TextAvailable += (_, e) => published.Add(e);
+        var now = DateTimeOffset.UtcNow;
+        var changed = DateTimeOffset.MinValue;
+        WindowTextSnapshot Read(bool active, params CachedCodexTranscriptNode[] rows)
+            => adapter.ReadFrame(Root("list", rows), "current", true, active, fp);
+        void Feed(WindowTextSnapshot snapshot, int milliseconds)
+        {
+            now = now.AddMilliseconds(milliseconds);
+            session.ProcessSnapshot(snapshot, now, ref changed);
+            session.ProcessSettled(now, ref changed);
+        }
+
+        session.EstablishBaseline(Read(true, prompt), now);
+        Feed(Read(true, prompt, update), 100);
+        Feed(Read(true, prompt, update), 2000);
+        var draft = Assistant("answer", Text(first), Text(second));
+        Feed(Read(true, prompt, update, draft), 100);
+        Feed(Read(true, prompt, update, draft), 2000);
+        if (!published.Select(e => e.Text).SequenceEqual([progress, first, second]))
+            throw new InvalidOperationException("Expected progress and two streamed sentences before losing access.");
+        published[0].PlaybackFinished!();
+        published[1].PlaybackFinished!();
+        published.Clear();
+
+        Feed(WindowTextSnapshot.Unavailable, 100);
+        var final = Assistant("answer", Text(first), Text(second), Text(ending));
+        Feed(Read(false, prompt, update, final), 124);
+        Feed(Read(false, prompt, update, final), 1081);
+        // No further UI event is required to release the settled answer.
+        now = now.AddSeconds(2);
+        session.ProcessSettled(now, ref changed);
+        Feed(Read(false, prompt, update, final), 2000);
+        if (!published.Select(e => e.Text).SequenceEqual([second, ending]))
+            throw new InvalidOperationException("Expected only the unread final after recovery with a mounted progress row.");
     }
 
     private static void CheckRevisedProgress()
@@ -738,6 +789,79 @@ internal static class T3MonitoringChecks
         recap.Feed(true, User("quote", "Repeat the middle section."), remounted);
         if (!recap.Spoken.SequenceEqual(history.Concat(excerpt)))
             throw new InvalidOperationException("A confirmed T3 prompt could not quote an earlier passage.");
+    }
+
+    private static void CheckUnseenHistoryDuringProgress()
+    {
+        var prompt = User("prompt", "Check the live report.");
+        var baseline = Assistant("start", Text("This first paragraph was already present at attachment."));
+        const string progress = "The current investigation has reached the verification stage.";
+        const string fresh = "Only the new check has finished since the redraw.";
+        const string final = "The verification is now complete.";
+        var history = string.Join(' ', Enumerable.Range(1, 21)
+            .Select(i => $"Unseen historical result {i} came from a different report earlier in the day."));
+        foreach (var mode in new[] { "stable", "recycled", "older prompt", "lost opening", "merged card" })
+        {
+            // No earlier attachment, published history or prior prompt to match against.
+            using var fixture = new T3PlaybackFixture();
+            fixture.Attach(true, prompt, baseline);
+            fixture.Feed(true, prompt, baseline, Assistant("live", Text(progress)));
+            List<CachedCodexTranscriptNode> rows = [];
+            if (mode == "older prompt") rows.Add(User("unseen-prompt", "Review an old report."));
+            if (mode != "merged card") rows.Add(Assistant("history", Text(history)));
+            if (mode != "lost opening" && mode != "merged card")
+                rows.Add(mode == "stable" ? baseline : Assistant("rebuilt-start", Text("This first paragraph was already present at attachment.")));
+            rows.Add(mode == "merged card" ? Assistant("live", Text(history), Text(progress))
+                : Assistant(mode == "stable" ? "live" : "rebuilt", Text(progress)));
+            rows.Add(Assistant("new", Text(fresh)));
+            fixture.FeedAfter(TimeSpan.FromHours(6), true, [.. rows]);
+            fixture.Feed(true, [.. rows]);
+            rows.Add(Assistant("answer", Text(final)));
+            fixture.Feed(false, [.. rows]);
+            fixture.Feed(false, [.. rows]);
+            if (!fixture.Spoken.SequenceEqual([progress, fresh, final]) || fixture.ContextChanges.Count != 0)
+                throw new InvalidOperationException($"T3 lost the live edge on a fresh latch ({mode}): "
+                    + string.Join(" | ", fixture.Spoken.Take(4)));
+        }
+    }
+
+    private static void CheckDisjointWorkingRedraw()
+    {
+        var old = Assistant("unknown", Text("The origin of this entirely different passage cannot be established."));
+        const string fresh = "A later progress update is now available.";
+        const string final = "The current answer is complete.";
+        foreach (var mode in new[] { "append", "same card", "unchanged", "prompt only" })
+        {
+            using var fixture = new T3PlaybackFixture();
+            var prompt = User("prompt", "Check this.");
+            if (mode == "prompt only") fixture.Attach(true, prompt);
+            else fixture.Attach(true, prompt, Assistant("live", Text("Working on this request.")));
+            fixture.Feed(true, old);
+            fixture.Feed(true, old);
+            if (mode is "append" or "prompt only")
+            {
+                var next = Assistant("next", Text(fresh));
+                fixture.Feed(true, old, next);
+                fixture.Feed(false, old, next, Assistant("answer", Text(final)));
+                fixture.Feed(false, old, next, Assistant("answer", Text(final)));
+            }
+            else if (mode == "same card")
+            {
+                var grown = Assistant("unknown", Text("The origin of this entirely different passage cannot be established."), Text(fresh));
+                fixture.Feed(true, grown);
+                fixture.Feed(false, grown);
+                fixture.Feed(false, grown);
+            }
+            else
+            {
+                fixture.Feed(false, old);
+                fixture.Feed(false, old);
+            }
+            string[] expected = mode switch { "append" or "prompt only" => [fresh, final], "same card" => [fresh], _ => [] };
+            if (!fixture.Spoken.SequenceEqual(expected) || fixture.ContextChanges.Count != 0)
+                throw new InvalidOperationException("T3 spoke an unanchored redraw or missed subsequent growth: "
+                    + string.Join(" | ", fixture.Spoken));
+        }
     }
 
     private static void CheckBulkReplayAcrossResponseCycles()

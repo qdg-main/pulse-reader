@@ -38,7 +38,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
     private readonly BoundedDiagnosticWriter _writer;
     private readonly MonitoringPerformanceDiagnostics _performance;
     private readonly Dictionary<string, int> _pendingSignals = new(StringComparer.Ordinal);
-    private (string? View, string Cycle, bool PromptVisible, bool Paused)? _lastSnapshot;
+    private (string? View, string Cycle, bool PromptVisible, bool Paused, bool TrimmedHistory)? _lastSnapshot;
     private Dictionary<string, string> _previousObservationSignatures =
         new(StringComparer.Ordinal);
     private bool _disposed;
@@ -216,7 +216,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
             if (!IncludeStructure)
             {
                 var state = (snapshot.Context?.ViewKey, snapshot.ResponseCycleKey,
-                    snapshot.T3PromptVisible, snapshot.T3CapturePaused);
+                    snapshot.T3PromptVisible, snapshot.T3CapturePaused, snapshot.T3TrimmedHistory);
                 if (_lastSnapshot == state && !snapshot.IsDiscreteFeed && snapshot.Thinking is null
                     && reason != "baseline" && changes.Count == 0
                     && acceptedChanges is not { Count: > 0 } && !snapshot.T3StartsContinuation
@@ -321,6 +321,8 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
                     snapshot.T3PromptVisible,
                     snapshot.T3CapturePaused,
                     snapshot.T3StartsContinuation,
+                    snapshot.T3WorkingOverlap,
+                    snapshot.T3TrimmedHistory,
                     snapshot.HasNewPrompt,
                     thinking = snapshot.Thinking is null ? null : new
                     {

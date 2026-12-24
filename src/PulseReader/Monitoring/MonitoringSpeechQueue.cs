@@ -608,7 +608,8 @@ internal sealed class MonitoringSpeechQueue : IDisposable
                 lock (_stateLock)
                 {
                     if (!_disposed && CanPlayLocked(item))
-                        start = _speech.TrySpeakAsync(item.SpeechRequest ?? new SpeechRequest(item.Text));
+                        start = _speech.TrySpeakAsync(item.SpeechRequest ?? new SpeechRequest(item.Text,
+                            IsMonitored: item.Kind != MonitoringSpeechItemKind.Manual));
                 }
                 var result = start is null ? SpeechStartResult.CanceledResult : await start;
                 lock (_stateLock)

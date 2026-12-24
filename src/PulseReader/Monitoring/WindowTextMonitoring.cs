@@ -490,6 +490,32 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         if ((handoff || newTurn) && (_completedResponsePublished || snapshot.PreviousReplyConfirmed))
             _playbackTurn++;
         _t3ResponseHistory.ObservePrompt(snapshot);
+        if (snapshot.T3WorkingOverlap is int overlap)
+        {
+            var working = snapshot.Blocks.FirstOrDefault(block => !block.IsFinalResponse);
+            if (overlap == 0 && working is not null && snapshot.Blocks.Count == 1)
+                overlap = _t3ResponseHistory.KnownRemountedPrefixLength(snapshot.ResponseCycleKey, working.Text, _fingerprinter);
+            if (overlap == 0)
+            {
+                // There is no evidence that this replacement is live. Start
+                // measuring growth here without cancelling queued playback.
+                _accumulator.Clear();
+                _pendingRequiresBoundary = false;
+                lastChangeAt = DateTimeOffset.MinValue;
+                _tracker.EstablishBaseline(snapshot);
+                _changePolicy = new WindowTextChangePolicy(_fingerprinter, _settleCodexThoughts);
+                _changePolicy.EstablishBaseline(snapshot, now);
+                _diagnostics?.RecordSignal("t3-disjoint-baseline");
+                _diagnostics?.RecordSnapshot("t3-disjoint-baseline", snapshot, []);
+                return;
+            }
+            if (working is not null && overlap <= working.Text.Length)
+            {
+                // Only a suffix of the previous working text may still be
+                // mounted. Compare from that point so it isn't replayed.
+                _tracker.EstablishBaseline(snapshot with { Blocks = [working with { Text = working.Text[..overlap] }] });
+            }
+        }
         var rawChanges = _tracker.Update(snapshot);
         ThinkingChanged?.Invoke(this, new(snapshot.Thinking, ContextVersion));
         var changes = _changePolicy.Process(snapshot, rawChanges, now);
@@ -870,12 +896,31 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         _contextSuspended = _contextGuard.IsSuspended;
     }
 
+    private bool CanResumeT3Final(WindowTextSnapshot snapshot)
+    {
+        if (_suspendedT3Draft is not { } draft || snapshot.Context?.ViewKey != draft.View
+            || snapshot.ResponseCycleKey != draft.Response || snapshot.T3StartsContinuation
+            || snapshot.T3CapturePaused || snapshot.T3WorkingOverlap == 0
+            || snapshot.Blocks is not [.., { IsFinalResponse: true } answer]
+            || snapshot.Blocks.Take(snapshot.Blocks.Count - 1).Any(block =>
+                block.IsFinalResponse || block.Key != draft.Response + ":working")
+            || answer.Key != draft.Response + ":answer" || draft.Units.Length == 0)
+            return false;
+
+        // A recycled row ID alone cannot authorize reading a historical answer.
+        var accumulator = new WindowTextAccumulator();
+        accumulator.Append(new(answer.Text, true, true, answer.Key, answer.ContainerKey, IsFinalResponse: true));
+        var units = CompletedResponseAlignment.RestoreT3StreamedBoundaries(draft.Units,
+            accumulator.TakeCompletedUnits(flushIncomplete: true));
+        var offset = CompletedResponseAlignment.FindStreamedOpeningOffset(draft.Units, units, out var finalOffset);
+        return finalOffset == 0 && units.Count > 0 && draft.Units[offset] == units[0];
+    }
+
     internal bool AcceptContext(WindowTextSnapshot snapshot, DateTimeOffset now)
     {
         var action = _contextGuard.Observe(snapshot.Context, now);
         if (action == ConversationContextAction.Continue) return true;
-        // Do not recreate every filter on every poll of the same unavailable view.
-        if (_contextSuspended && action == ConversationContextAction.Hold) return false;
+        var alreadySuspended = _contextSuspended;
         _t3PausedResponse = null;
         if (!_contextSuspended)
         {
@@ -886,6 +931,17 @@ internal sealed class WindowTextMonitoringSession : IDisposable
             _diagnostics?.RecordSignal("context-suspended");
             ContextChanged?.Invoke(this, new MonitoringContextEventArgs(true));
         }
+        // Invalidate even on a brief detour that never lasts long enough
+        // to establish a new baseline. An unavailable view alone is uncertain.
+        if (_suspendedT3Draft is { } saved
+            && ((snapshot.Context?.ViewKey is { Length: > 0 } view && view != saved.View)
+                || (snapshot.ResponseCycleKey.Length > 0 && snapshot.ResponseCycleKey != saved.Response)
+                || (snapshot.T3PromptHash.Length > 0 && saved.PromptHash.Length > 0
+                    && snapshot.T3PromptHash != saved.PromptHash)
+                || snapshot.T3StartsContinuation))
+            _suspendedT3Draft = null;
+        if (alreadySuspended && action == ConversationContextAction.Hold) return false;
+
         _accumulator.Clear();
         _pendingRequiresBoundary = false;
         ResetDraftProgress();
@@ -896,9 +952,18 @@ internal sealed class WindowTextMonitoringSession : IDisposable
         _completedResponseGroupKey = "";
         if (action == ConversationContextAction.Baseline)
         {
-            EstablishBaseline(snapshot, now);
+            // If the draft finished during the outage, baselining the answer
+            // itself would mark it historical in both the tracker and final gate.
+            // Let the normal settlement and finished-unit reconciliation handle it.
+            var resumeFinal = CanResumeT3Final(snapshot);
+            var baseline = resumeFinal
+                ? snapshot with { Blocks = snapshot.Blocks.SkipLast(1).ToArray() }
+                : snapshot;
+            EstablishBaseline(baseline, now);
             _diagnostics?.RecordSignal("context-rebaselined");
             ContextChanged?.Invoke(this, new MonitoringContextEventArgs(false));
+            if (resumeFinal) _diagnostics?.RecordSignal("t3-final-recovered-at-baseline");
+            return resumeFinal;
         }
         return false;
     }

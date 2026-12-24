@@ -73,7 +73,8 @@ internal sealed class DiscordMessageTracker
                 // and quotation context must survive the subsequent splitting.
                 var prefixLength = Math.Clamp(pair.Value.PrefixLength, 0, pair.Value.Text.Length);
                 var prefix = pair.Value.Text[..prefixLength];
-                var body = SpokenTextFormatter.Format(ReadingUnitAnalyzer.Prepare(pair.Value.Text[prefixLength..]));
+                var body = SpokenTextFormatter.Format(ReadingUnitAnalyzer.Prepare(pair.Value.Text[prefixLength..]),
+                    isSelection: false);
                 foreach (var unit in body.Units)
                 {
                     // Formatting can deliberately silence structural units,
