@@ -34,12 +34,12 @@ internal static class OpeningRevisionChecks
             reconciled = true;
             // Playback completed, but the held start result deterministically
             // keeps the real worker from clearing its current item yet.
-            PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue,
+            MonitoringPlaybackBuffer.EnqueueMonitoredText(queue,
                 new MonitoredTextEventArgs("", completedRevision: new(draft, final)));
             if (reviseAgain)
             {
                 string[] latest = [draft[0], final[1], final[2], "A revised ending follows."];
-                PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue,
+                MonitoringPlaybackBuffer.EnqueueMonitoredText(queue,
                     new MonitoredTextEventArgs("", completedRevision: new(final, latest)));
                 final = latest;
             }
@@ -119,7 +119,7 @@ internal static class OpeningRevisionChecks
         using var speech = new ControlledSpeech { DelayPreparation = mode == "preparing" };
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         string[] draft = ["Manual Save-24 is installed and verified.", "The next sentence stays exactly the same.",
             "The third sentence also stays the same."];
         string[] final = ["ManualSave-24 is installed and verified.", draft[1], draft[2], "A genuinely new ending follows."];
@@ -197,6 +197,7 @@ internal static class OpeningRevisionChecks
         public bool DelayPreparation { get; set; }
         public bool HoldStartResult { get; set; }
         public int StartedCount { get; private set; }
+        public PlaybackOutcome LastOutcome { get; private set; }
         public SpeechPlaybackState State { get; private set; }
         public event EventHandler? SpeakingStateChanged;
         public Task<SpeechStartResult> TrySpeakAsync(string text)
@@ -204,6 +205,7 @@ internal static class OpeningRevisionChecks
             var delay = DelayPreparation;
             _preparation = delay || HoldStartResult ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
             State = delay ? SpeechPlaybackState.Preparing : SpeechPlaybackState.Speaking;
+            LastOutcome = PlaybackOutcome.Unknown;
             StartedCount++;
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             _starts.Writer.TryWrite(text);
@@ -217,7 +219,13 @@ internal static class OpeningRevisionChecks
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             _preparation!.TrySetResult(SpeechStartResult.Success());
         }
-        public void Complete() { State = SpeechPlaybackState.Idle; SpeakingStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void Complete() => End(PlaybackOutcome.Completed);
+        private void End(PlaybackOutcome outcome)
+        {
+            LastOutcome = outcome;
+            State = SpeechPlaybackState.Idle;
+            SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
+        }
         public bool TryPause()
         {
             if (State != SpeechPlaybackState.Speaking) return false;
@@ -228,7 +236,7 @@ internal static class OpeningRevisionChecks
             if (State != SpeechPlaybackState.Paused) return false;
             State = SpeechPlaybackState.Speaking; SpeakingStateChanged?.Invoke(this, EventArgs.Empty); return true;
         }
-        public void Stop() => Complete();
+        public void Stop() => End(PlaybackOutcome.Stopped);
         public void Dispose() => _starts.Writer.TryComplete();
     }
 }

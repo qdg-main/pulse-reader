@@ -1,4 +1,6 @@
 using PulseReader.Monitoring;
+using PulseReader.Setup;
+using PulseReader.Speech;
 using UIA = Interop.UIAutomationClient;
 
 internal static class DiscordMonitoringChecks
@@ -6,6 +8,8 @@ internal static class DiscordMonitoringChecks
     public static void Run()
     {
         CheckReviewRegressions();
+        CheckConversationSurfaces();
+        CheckAmbiguousRedraw();
         CheckAttributedFormatting();
         CheckStructuredMessagePreparation();
         CheckNewcomerMetadata();
@@ -95,6 +99,72 @@ internal static class DiscordMonitoringChecks
         session.ProcessSettled(now.AddSeconds(18), ref last);
         Assert(output.Count == 5 && output[^1] == "Charlie. New channel post.", "Channel switching did not resume on new arrivals only.");
         Console.WriteLine("PASS: Discord author/body scope, grouped names, own messages, history, edits, repeated posts, ordering, dialogs and channel switching.");
+    }
+
+    private static void CheckConversationSurfaces()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var id = Snowflake(now.AddSeconds(1));
+        var quote = Node(id: "message-reply-context-" + id, children: [
+            Node(id: "message-content-888", children: [Text("An earlier message.")])]);
+        foreach (var (channel, container, route) in new[]
+        {
+            ("42", "main", "https://discord.com/channels/@me/42"),
+            ("43", "complementary", "https://discord.com/channels/10/42/43"),
+            ("44", "region", "https://discord.com/channels/10/44")
+        })
+        {
+            // DMs, thread panels and voice-channel chat use the same keyed
+            // message list. In a thread the outer route may name its parent.
+            var panel = Node(role: container, children: [Text("Voice activity and channel controls."),
+                Frame(Message(id, "Reader", "New post.", channel, reply: quote),
+                    Message(id + 1, "Reader", "Follow up.", channel, grouped: true))]);
+            var document = Node(type: 50030, id: "RootWebArea", role: "document", children:
+                [Node(role: "navigation", children: [Text("Notification.")]), panel]) with { DocumentUrl = route };
+            var snapshot = DiscordConversationAdapter.ReadFrame(document);
+            Assert(snapshot.Context?.ViewKey == "discord:" + channel
+                && snapshot.Blocks.Select(b => b.Text).SequenceEqual(["Reader. New post.", "Reader. Follow up."]),
+                "The active conversation lost a grouped post or included a reply preview or controls.");
+            var split = document with { Children = [panel, Frame(Message(id + 2, "Other", "Other chat.", "45"))] };
+            Assert(DiscordConversationAdapter.ReadFrame(split).Context?.ViewKey == "",
+                "Two simultaneous message lists were mixed.");
+        }
+    }
+
+    private static void CheckAmbiguousRedraw()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var id = Snowflake(now.AddSeconds(1));
+        var row = Message(id, "Alice", "Current body.");
+        var article = row.Children.Single();
+        var body = article.Children.Single(n => n.Id == "message-content-" + id);
+        var heading = article.Children.Single(n => n.Role == "heading");
+        var header = heading.Children.Single();
+        var duplicateName = header with { Children = [.. header.Children, Node(type: 50000, classes: "username_test", text: "Other")] };
+        var other = Message(id + 1, "Bob", "Unaffected.");
+        DiscordTextNode Extra(DiscordTextNode child) =>
+            row with { Children = [article with { Children = [.. article.Children, child] }] };
+        foreach (var frame in new[]
+        {
+            Frame(row, Message(id, "Other", "Conflicting post."), other),
+            Frame(row with { Children = [article, article] }, other),
+            Frame(Extra(body with { Children = [Text("Stale body.")] }), other),
+            Frame(row with { Children = [article with { Children = [duplicateName, body] }] }, other),
+            Frame(Extra(heading), other)
+        })
+        {
+            var snapshot = DiscordConversationAdapter.ReadFrame(frame);
+            Assert(snapshot.Context?.ViewKey == "discord:42"
+                && snapshot.Blocks.Select(b => b.Text).SequenceEqual(["", "Bob. Unaffected."]),
+                "An ambiguous redraw escaped or disrupted other posts.");
+            var tracker = new DiscordMessageTracker();
+            tracker.EstablishBaseline(new([]), now);
+            tracker.Observe(snapshot, now.AddSeconds(1));
+            tracker.Observe(DiscordConversationAdapter.ReadFrame(Frame(row, other)), now.AddSeconds(1.2));
+            Assert(tracker.TakeReady(now.AddSeconds(2)).Select(r => r.DisplayText)
+                .SequenceEqual(["Alice. Current body.", "Bob. Unaffected."]),
+                "Resolving a redraw during settlement lost, repeated or reordered a post.");
+        }
     }
 
     private static void CheckAttributedFormatting()
@@ -275,6 +345,16 @@ internal static class DiscordMonitoringChecks
 
     private static void CheckInlineMentions()
     {
+        var channel = Message(124, "Alice", "placeholder");
+        var post = channel.Children.Single();
+        channel = channel with { Children = [post with { Children = post.Children.Select(n =>
+            n.Id == "message-content-124" ? n with { Children = [
+                Text("See "), Node(type: 50005, role: "link", classes: "channelMention_test wrapper",
+                    text: "Text \u200bhelp", children: [Node(type: 50006, text: "Text"), Text("\u200b"), Text("help")]),
+                Text(" or "), Node(type: 50005, role: "link", classes: "channelMention_test", text: "#support"),
+                Text(".") ] } : n).ToArray() }] };
+        Assert(DiscordConversationAdapter.ReadFrame(Frame(channel)).Blocks.Single().Text == "Alice. See help or #support.",
+            "A channel link lost its name or included icon metadata.");
         foreach (var children in new[] { Array.Empty<DiscordTextNode>(), new[] { Text("@Mentioned Person") } })
         {
             var row = Message(123, "Author", "placeholder");
@@ -319,6 +399,101 @@ internal static class DiscordMonitoringChecks
         var replyHeader = header with { Children = [header.Children[0] with { Text = "New Person replying to Alice , First message. , 14:21" }] };
         Assert(DiscordConversationAdapter.ReadFrame(Frame(replyHeader, row)).Blocks.Last().Text == "New Person. Second message.",
             "A reply's different accessibility label broke the following grouped post.");
+    }
+
+    // Passive, local test. Compare the live worker with a second read of the
+    // same channel. Never write names, message text, drafts or IDs to disk.
+    internal static async Task CheckPlaybackAsync(IntPtr window)
+    {
+        var automation = new UIA.CUIAutomation8();
+        var adapter = new DiscordConversationAdapter();
+        WindowTextSnapshot Read() => adapter.TryRead(automation, automation.ElementFromHandle(window))
+            ?? throw new InvalidOperationException("The selected window is not Discord.");
+        var initial = Read();
+        for (var i = 0; i < 5 && initial.Context?.ViewKey == ""; i++)
+        {
+            await Task.Delay(300);
+            initial = Read();
+        }
+        Assert(initial.Context?.ViewKey.StartsWith("discord:", StringComparison.Ordinal) == true,
+            "Select one Discord conversation.");
+        Console.WriteLine($"Baseline rows={initial.Blocks.Count}, attributed text posts={initial.Blocks.Count(b => b.Text.Length > 0)}.");
+        var setup = new ModelSetupService();
+        Assert(setup.IsKokoroInstalled, "This check needs a local Kokoro model.");
+        using var speech = new KokoroSpeechService(new KokoroModelStore(setup),
+            KokoroSpeechSettings.Default with { Volume = 0 });
+        using var queue = new MonitoringSpeechQueue(speech);
+        using var session = new WindowTextMonitoringSession(window);
+        var published = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var started = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int completed = 0;
+        session.ContextChanged += (_, _) => failed.TrySetResult("Discord conversation changed.");
+        session.WorkerStopped += (_, e) => failed.TrySetResult($"Worker exited at {e.Stage}.");
+        session.TextAvailable += (_, item) =>
+        {
+            if (failed.Task.IsCompleted || published.Count >= 8) return;
+            if (!item.IsDiscreteMessage || item.SpeechRequest is null)
+            {
+                failed.TrySetResult("Expected only prepared Discord messages.");
+                return;
+            }
+            published.Enqueue(item.Text);
+            MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, item);
+        };
+        queue.SpeechResultProduced += (_, item) =>
+        {
+            if (!item.Result.Started) failed.TrySetResult("Kokoro rejected a message.");
+            started.Enqueue(item.Text);
+        };
+        speech.SpeakingStateChanged += (_, _) =>
+        {
+            if (speech.State != SpeechPlaybackState.Idle) return;
+            if (speech.LastOutcome == PlaybackOutcome.Completed) Interlocked.Increment(ref completed);
+            else failed.TrySetResult($"Discord playback ended with {speech.LastOutcome}.");
+        };
+        var reference = new DiscordMessageTracker();
+        reference.EstablishBaseline(initial, DateTimeOffset.UtcNow);
+        var expected = new List<string>();
+        var seen = initial.Blocks.Select(b => b.Key).ToHashSet();
+        var baselineCount = seen.Count;
+        var arrivals = new Dictionary<string, string>();
+        var revised = new HashSet<string>();
+        var removed = new HashSet<string>();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var startup = await session.StartAsync(CancellationToken.None);
+        Assert(startup.Started && !session.IsContextSuspended, "Discord did not attach.");
+        Console.WriteLine("READY: muted local playback of up to eight new speech units.");
+        // A later edit, deletion or virtualization can change the visible
+        // list before playback drains. Compare against posts as they settle.
+        while (timer.Elapsed.TotalSeconds < 90 && !failed.Task.IsCompleted)
+        {
+            await Task.Delay(200);
+            var current = Read();
+            Assert(current.Context == initial.Context, "Discord changed channels during playback.");
+            foreach (var block in current.Blocks)
+            {
+                if (seen.Add(block.Key)) arrivals[block.Key] = block.Text;
+                else if (arrivals.TryGetValue(block.Key, out var first) && first != block.Text) revised.Add(block.Key);
+            }
+            foreach (var key in arrivals.Keys)
+                if (!current.Blocks.Any(b => b.Key == key)) removed.Add(key);
+            var now = DateTimeOffset.UtcNow;
+            reference.Observe(current, now);
+            expected.AddRange(reference.TakeReady(now).Select(r => r.DisplayText));
+            if (published.Count >= 3 && Math.Min(expected.Count, 8) == published.Count
+                && Volatile.Read(ref completed) == published.Count) break;
+        }
+        if (failed.Task.IsCompleted) throw new InvalidOperationException(await failed.Task);
+        var count = published.Count;
+        Console.WriteLine($"New rows observed={seen.Count - baselineCount}, reference units={expected.Count}, published={count}, completed={completed}.");
+        Console.WriteLine($"New rows changed during sample={revised.Count}, disappeared={removed.Count}.");
+        Assert(count > 0, "No new speech units arrived during the sample.");
+        Assert(published.SequenceEqual(expected.Take(8)),
+            "Live publication differed from the independent channel sample.");
+        Assert(started.SequenceEqual(published) && completed == count && !queue.State.IsSpeaking
+            && queue.State.PendingItemCount == 0, $"Discord playback incomplete: {count} published, {started.Count} started, {completed} completed.");
+        Console.WriteLine($"PASS: {count} new speech units matched the channel and played once in order.");
     }
 
     public static async Task LiveAsync(IntPtr window)
@@ -376,12 +551,19 @@ internal static class DiscordMonitoringChecks
             if (body is null) continue;
             foreach (var mention in DiscordConversationAdapter.Descendants(body).Where(n => n.ClassName.Contains("mention", StringComparison.OrdinalIgnoreCase)))
             {
-                var expected = mention.Text.Length > 0 ? mention.Text : string.Concat(DiscordConversationAdapter.Descendants(mention)
-                    .Where(n => n.Type == 50020 && n.Children.Count == 0).Select(n => n.Text));
+                var channelLink = mention.Type == 50005 && mention.ClassName.Contains("channelMention", StringComparison.Ordinal);
+                var expected = channelLink && mention.Children.Count > 0
+                    ? string.Concat(mention.Children.Where(n => n.Type == 50020).Select(n => n.Text)
+                        .Where(t => t.Length > 1 || t.Length == 1 && !char.IsControl(t[0])
+                            && char.GetUnicodeCategory(t[0]) != System.Globalization.UnicodeCategory.Format))
+                    : mention.Text.Length > 0 ? mention.Text : string.Concat(DiscordConversationAdapter.Descendants(mention)
+                        .Where(n => n.Type == 50020 && n.Children.Count == 0).Select(n => n.Text));
                 if (expected.Length == 0) continue;
                 checkedCount++;
                 var block = snapshot.Blocks.FirstOrDefault(b => b.Key == row.Id);
-                if (block is null || !block.Text.Contains(expected, StringComparison.Ordinal)) missing++;
+                if (block is null || !block.Text.Contains(expected, StringComparison.Ordinal)
+                    || channelLink && mention.Text.Length > expected.Length && block.Text.Contains(mention.Text, StringComparison.Ordinal))
+                    missing++;
             }
         }
         Assert(checkedCount > 0, "No inline mention is exposed in the loaded conversation.");

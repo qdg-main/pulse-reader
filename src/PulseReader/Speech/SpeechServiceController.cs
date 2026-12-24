@@ -2,7 +2,7 @@ using PulseReader.Configuration;
 
 namespace PulseReader.Speech;
 
-internal sealed class SpeechServiceController : ISpeechService
+internal sealed class SpeechServiceController : ISpeechService, IAsyncDisposable
 {
     internal const string KokoroFallbackWarning =
         "Kokoro was unavailable, so Pulse Reader used the Windows speech voice for this selection.";
@@ -12,6 +12,8 @@ internal sealed class SpeechServiceController : ISpeechService
     private readonly ISpeechService _windowsSpeech;
     private SpeechBackend _backend;
     private bool _disposed;
+    private long _generation;
+    public PlaybackOutcome LastOutcome { get; private set; }
 
     public SpeechServiceController(
         SpeechBackend backend,
@@ -91,35 +93,45 @@ internal sealed class SpeechServiceController : ISpeechService
 
     public async Task<SpeechStartResult> TrySpeakAsync(SpeechRequest request)
     {
+        long generation;
         SpeechBackend backend;
-
         lock (_stateLock)
         {
-            if (_disposed)
-            {
-                return SpeechStartResult.Failure("Speech synthesis is unavailable.");
-            }
-
+            if (_disposed) return SpeechStartResult.Failure("Speech synthesis is unavailable.");
+            if (IsSpeaking) return SpeechStartResult.Failure("Speech synthesis is already active.");
+            generation = ++_generation;
             backend = _backend;
+            LastOutcome = PlaybackOutcome.Unknown;
         }
 
         if (backend == SpeechBackend.Windows)
+            return await TryBackendAsync(_windowsSpeech, request);
+
+        if (_kokoroSpeech is not null)
         {
-            return await _windowsSpeech.TrySpeakAsync(request);
+            var primary = await TryBackendAsync(_kokoroSpeech, request);
+            if (primary.Started || primary.Canceled) return primary;
         }
 
-        if (_kokoroSpeech is null)
+        Task<SpeechStartResult> fallback;
+        lock (_stateLock)
         {
-            return await TryWindowsFallbackAsync(request.DisplayText);
+            if (_disposed || generation != _generation) return SpeechStartResult.CanceledResult;
+            fallback = TryBackendAsync(_windowsSpeech, request);
         }
+        var result = await fallback;
+        return result.Started ? SpeechStartResult.Success(KokoroFallbackWarning) : result;
+    }
 
-        var kokoroResult = await _kokoroSpeech.TrySpeakAsync(request);
-        if (kokoroResult.Started || kokoroResult.Canceled)
+    private static async Task<SpeechStartResult> TryBackendAsync(ISpeechService backend, SpeechRequest request)
+    {
+        try { return await backend.TrySpeakAsync(request); }
+        catch (OperationCanceledException) { return SpeechStartResult.CanceledResult; }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException
+            or NotSupportedException or ArgumentException or System.Runtime.InteropServices.ExternalException)
         {
-            return kokoroResult;
+            return SpeechStartResult.Failure("The speech backend failed unexpectedly.");
         }
-
-        return await TryWindowsFallbackAsync(request.DisplayText);
     }
 
     public Task<SpeechStartResult> TryPreviewAsync(string text)
@@ -144,6 +156,7 @@ internal sealed class SpeechServiceController : ISpeechService
 
     public void Stop()
     {
+        lock (_stateLock) _generation++;
         _kokoroSpeech?.Stop();
         _windowsSpeech.Stop();
     }
@@ -175,16 +188,20 @@ internal sealed class SpeechServiceController : ISpeechService
         && _kokoroSpeech is IPlaybackNavigationSpeechService navigation
         && navigation.TryMoveToNextUnit();
 
-    private async Task<SpeechStartResult> TryWindowsFallbackAsync(string text)
+    private void OnSpeakingStateChanged(object? sender, EventArgs eventArgs)
     {
-        var windowsResult = await _windowsSpeech.TrySpeakAsync(text);
-        return windowsResult.Started
-            ? SpeechStartResult.Success(KokoroFallbackWarning)
-            : windowsResult;
+        if (sender is ISpeechService backend)
+            LastOutcome = backend.State == SpeechPlaybackState.Idle ? backend.LastOutcome : PlaybackOutcome.Unknown;
+        SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void OnSpeakingStateChanged(object? sender, EventArgs eventArgs) =>
-        SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        Stop();
+        if (_kokoroSpeech is IAsyncDisposable kokoro) await kokoro.DisposeAsync();
+        Dispose();
+    }
 
     public void Dispose()
     {

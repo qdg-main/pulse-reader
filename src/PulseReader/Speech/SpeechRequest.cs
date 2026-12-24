@@ -3,7 +3,7 @@ using PulseReader.TextPreparation;
 namespace PulseReader.Speech;
 
 // Attribution is speech, but not part of the body's Markdown/JSON structure.
-internal sealed record SpeechRequest(string Text, string Attribution = "")
+internal sealed record SpeechRequest(string Text, string Attribution = "", bool IsMonitored = false)
 {
     private PreparedDocument? PreparedBody { get; init; }
 
@@ -27,7 +27,7 @@ internal sealed record SpeechRequest(string Text, string Attribution = "")
     {
         var body = PreparedBody is { } prepared && prepared.OriginalText == Text
             ? prepared
-            : SpokenTextFormatter.Format(ReadingUnitAnalyzer.Prepare(Text));
+            : SpokenTextFormatter.Format(ReadingUnitAnalyzer.Prepare(Text), isSelection: !IsMonitored);
         if (Attribution.Length == 0) return body;
         if (body.Units.Count == 0)
             return SpokenTextFormatter.Format(ReadingUnitAnalyzer.Prepare(DisplayText));

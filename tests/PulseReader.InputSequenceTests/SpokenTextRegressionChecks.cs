@@ -5,10 +5,11 @@ internal static class SpokenTextRegressionChecks
     public static void Run()
     {
         var failures = new List<string>();
+        CheckWebLinks(failures);
 
         CheckPreparedText(
             "The expression is x = 10. Open https://example.com?a=1&b=2.",
-            "The expression is x equals 10. Open https colon example.com question mark a equals 1 and b equals 2.",
+            "The expression is x equals 10. Open example dot com question mark a equals 1 and b equals 2.",
             "Math preparation escaped the URL-specific literal formatting boundary.",
             failures);
         CheckPreparedText(
@@ -160,6 +161,52 @@ internal static class SpokenTextRegressionChecks
             "PASS: spoken-text regressions scope URL punctuation, preserve timestamp groups, "
             + "keep A/B synthesis aligned with production chunking, and preserve explicit "
             + "line-boundary baselines.");
+    }
+
+    private static void CheckWebLinks(List<string> failures)
+    {
+        const string discord = "https://discord.com/channels/123456789012345678/987654321012345678/222333444555666777";
+        const string help = "https://example.com/help";
+        const string opaque = "https://files.example.com/share/01234567-89ab-cdef-0123-456789abcdef";
+        void Check(string source, string expected) =>
+            CheckPreparedText(source, expected, "Unexpected URL reading.", failures);
+
+        Check(help, "https colon example.com/help");
+        Check("See " + help + ".", "See example dot com slash help.");
+        Check("See www.example.org/help!", "See www dot example dot org slash help!");
+        Check("See [build notes](" + discord + ") and [setup](" + help + ").", "See build notes and setup.");
+        Check("Open [the guide](https://example.org/Guide_(start) \"Title\") here.", "Open the guide here.");
+        Check("Read the report (" + opaque + ") today.", "Read the report today.");
+        Check("See " + discord + ", then " + opaque + ".", "See Discord link, then link to files dot example dot com.");
+        Check("Also see " + discord["https://".Length..] + ".", "Also see Discord link.");
+        Check("See <" + discord + "> and <" + help + ">.", "See Discord link and example dot com slash help.");
+        Check("Try https://example.org/ first.", "Try example dot org first.");
+        Check("Open [one](" + discord + "), [two](" + opaque + ") and [three](" + help + ").",
+            "Open one, two and three.");
+        Check("See https://discord.com.example.org/channels/1234567890.", "See link to discord dot com dot example dot org.");
+        Check("Try https://example.org/a?utm_source=mail.", "Try link to example dot org.");
+        Check("Before.\n\n" + discord + "\n\nAfter.", "Before.\n\nDiscord link\n\nAfter.");
+        Check("Start https://example.org/" + new string('7', 1250) + " then finish.", "Start link to example dot org then finish.");
+        Check("Use [the mirror](https://example.org/" + new string('7', 1250) + ") to download it.",
+            "Use the mirror to download it.");
+        Check("Email team@www.example.com.", "Email team at www dot example dot com.");
+        Check("{\n  \"page\": \"" + discord + "\"\n}", "Page: Discord link.");
+        Check("| Item | Link |\n| Report | " + discord + " |", "Item; Link.\nReport; Discord link.");
+
+        var selected = new PulseReader.Speech.SpeechRequest(discord + "\n" + help).Prepare();
+        if (!selected.BuildSpokenText().Contains("one two three four five six seven eight nine", StringComparison.Ordinal)
+            || !selected.BuildSpokenText().Contains("https colon example.com/help", StringComparison.Ordinal))
+            failures.Add("Selecting only addresses shortened an intentional URL reading.");
+        var direct = new PulseReader.Speech.SpeechRequest(discord).Prepare().BuildSpokenText();
+        if (!direct.StartsWith("https colon discord.com/channels/one two three", StringComparison.Ordinal)
+            || !direct.EndsWith("seven seven seven", StringComparison.Ordinal))
+            failures.Add("A selected Discord address lost one or more identifiers.");
+        var source = $"First. Read [the report]({discord}). Next.";
+        var prepared = new PulseReader.Speech.SpeechRequest(source).Prepare();
+        if (prepared.OriginalText != source || prepared.Units.Any(unit => unit.SourceRange.Slice(source) != unit.OriginalText)
+            || prepared.BuildSpokenText() != "First. Read the report. Next."
+            || prepared.BuildNavigableSpeechChunks().Any(chunk => chunk.Text.Contains("discord.com")))
+            failures.Add("Link handling changed source ranges or leaked a destination into navigable speech.");
     }
 
     private static void CheckPreparedText(

@@ -6,6 +6,10 @@ internal static class CompletedResponseRevisionChecks
 {
     public static async Task RunAsync()
     {
+        await CheckT3ShortHeadingAsync(heard: 5, mergeParagraphs: false);
+        await CheckT3ShortHeadingAsync(heard: 3, mergeParagraphs: true);
+        await CheckT3ShortHeadingAsync(heard: 0, mergeParagraphs: true);
+        CheckT3ShortHeadingGuards();
         await CheckT3MergedFinalAsync(reidentified: false);
         await CheckT3MergedFinalAsync(reidentified: true);
         await CheckT3MergedFinalAsync(reidentified: false, revisedEnding: true);
@@ -14,9 +18,14 @@ internal static class CompletedResponseRevisionChecks
         await CheckT3HandoffAcrossCaptureBoundaryAsync(suspended: false, newPrompt: true);
         await CheckT3HandoffAcrossCaptureBoundaryAsync(suspended: true, newView: true);
         await CheckT3HandoffAcrossCaptureBoundaryAsync(suspended: true, interruptOpening: true);
+        foreach (var scenario in new[] { "same", "other-view", "other-turn", "other-prompt", "unrelated", "detour" })
+            await CheckT3FinalDuringRecoveryAsync(scenario);
         CheckAlignmentSearch();
         foreach (var mode in new[] { "speaking", "spoken", "pending", "preparing" })
+        {
             await CheckSingleStreamedOpeningAsync(mode);
+            await CheckSingleStreamedOpeningAsync(mode, singleSentence: true);
+        }
         await CheckSingleStreamedOpeningAsync("spoken", newTurn: true);
         await CheckFinalOpeningAfterEarlierThoughtsAsync();
         await CheckFinalOpeningAfterEarlierThoughtsAsync(prependIntroduction: true);
@@ -51,6 +60,69 @@ internal static class CompletedResponseRevisionChecks
         Console.WriteLine("PASS: completed-response revisions preserve unread prefixes, replace draft suffixes, and respect playback/context state.");
     }
 
+    private static async Task CheckT3ShortHeadingAsync(int heard, bool mergeParagraphs)
+    {
+        const string cycle = "t3-message:short-heading";
+        const string thought = "I am checking the latest run.";
+        const string ending = "The final report also includes the updated checksum.";
+        string[] opening = ["Results.", "The checks passed.",
+            "The first group verified the output of the original run",
+            "and the second group used a separate set of inputs.",
+            "The next stage covered the entire application.",
+            "All remaining files were validated independently."];
+        using var speech = new ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
+        session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("t3:heading")), DateTimeOffset.UtcNow);
+        var changed = DateTimeOffset.MinValue;
+        if (heard == 0) queue.Pause();
+        Feed([thought, .. opening, "The draft ending is obsolete."], final: false);
+        if (heard > 0)
+        {
+            Equal(await speech.TakeStartedAsync(), thought);
+            foreach (var sentence in opening.Take(heard))
+            {
+                speech.Complete();
+                Equal(await speech.TakeStartedAsync(), sentence);
+            }
+        }
+        var final = opening.ToList();
+        if (mergeParagraphs)
+        {
+            final[2] += " " + final[3];
+            final.RemoveAt(3);
+        }
+        Feed([.. final, ending], final: true);
+        if (heard == 0) queue.Resume();
+        else speech.Complete();
+        await DrainAsync(speech, queue, opening.Skip(heard).Append(ending));
+
+        void Feed(string[] body, bool final)
+        {
+            var key = cycle + (final ? ":answer" : ":working");
+            session.AppendChanges([new(string.Join("\n\n", body), true, true, key, ContainerKey: key,
+                GroupKey: key, IsFinalResponse: final)], ref changed);
+        }
+    }
+
+    private static void CheckT3ShortHeadingGuards()
+    {
+        string[] opening = ["Results.", "The checks passed.", "The same procedure ran successfully on all four test machines."];
+        string[] repeated = [.. opening, "Other work.", .. opening];
+        if (CompletedResponseAlignment.FindEarlierFinalOpening(repeated, opening, repeated.Length, opening.Length) is not null
+            || CompletedResponseAlignment.FindEarlierFinalOpening(opening, opening, opening.Length, 2) is not null)
+            throw new InvalidOperationException("An ambiguous or short T3 heading suppressed a new answer.");
+        string[] changed = [opening[0], opening[1], "The same procedure failed on all four test machines."];
+        if (!CompletedResponseAlignment.RestoreT3StreamedBoundaries(opening, changed).SequenceEqual(changed))
+            throw new InvalidOperationException("T3 lost a change in the final wording.");
+        string[] split = [opening[0], opening[1], "The same procedure ran successfully",
+            "on all four test machines. New detail.", "Another detail."];
+        if (!CompletedResponseAlignment.RestoreT3StreamedBoundaries(opening, split)
+            .SequenceEqual([.. opening, "New detail.", "Another detail."]))
+            throw new InvalidOperationException("T3 lost the unread continuation inside a regrouped paragraph.");
+    }
+
     private static async Task CheckT3MergedFinalAsync(bool reidentified, bool revisedEnding = false)
     {
         const string thought = "I will check how the working answer is presented.";
@@ -63,7 +135,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         var now = DateTimeOffset.UtcNow;
         var changed = DateTimeOffset.MinValue;
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new(view)), now);
@@ -103,7 +175,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.ContextChanged += (_, e) => queue.SetContextSuspended(e.Suspended);
         var now = DateTimeOffset.UtcNow;
         var changed = DateTimeOffset.MinValue;
@@ -136,12 +208,69 @@ internal static class CompletedResponseRevisionChecks
         {
             var key = cycle + (final ? ":answer" : ":working");
             return new([new(key, text, ContainerKey: key, GroupKey: key, IsAggregate: true, IsFinalResponse: final)],
-                ResponseCycleKey: cycle, Context: new(activeView), T3HasNewPrompt: final && newPrompt);
+                ResponseCycleKey: cycle, Context: new(activeView), HasNewPrompt: final && newPrompt);
         }
 
         void Feed(WindowTextSnapshot snapshot)
         {
             now += TimeSpan.FromSeconds(3);
+            session.ProcessSnapshot(snapshot, now, ref changed);
+            session.ProcessSettled(now, ref changed);
+        }
+    }
+
+    private static async Task CheckT3FinalDuringRecoveryAsync(string scenario)
+    {
+        const string view = "t3:recover-final";
+        const string cycle = "t3-message:active";
+        const string first = "The first part of the report has already been spoken.";
+        const string second = "The next section is still being read aloud.";
+        const string third = "The remaining section has been waiting in the queue.";
+        const string ending = "This last detail arrived during the accessibility failure.";
+        const string body = first + " " + second + " " + third;
+        using var speech = new ControlledSpeechService();
+        using var queue = new MonitoringSpeechQueue(speech);
+        using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
+        session.ContextChanged += (_, e) => queue.SetContextSuspended(e.Suspended);
+        var now = DateTimeOffset.UtcNow;
+        var changed = DateTimeOffset.MinValue;
+        session.EstablishBaseline(new([], Context: new(view)), now);
+        var working = new WindowTextSnapshot([new(cycle + ":working", body, IsAggregate: true)],
+            ResponseCycleKey: cycle, Context: new(view), T3PromptHash: "prompt", HasNewPrompt: true);
+        Feed(working, 100);
+        Equal(await speech.TakeStartedAsync(), first);
+        speech.Complete();
+        Equal(await speech.TakeStartedAsync(), second);
+        Feed(WindowTextSnapshot.Unavailable, 100);
+        Equal(queue.State.IsContextSuspended, true);
+        Equal(queue.State.PendingItemCount, 0);
+
+        var key = scenario == "other-turn" ? "t3-message:other" : cycle;
+        var text = scenario == "unrelated" ? "A different historical message." : body + " " + ending;
+        var final = working with
+        {
+            Blocks = [new(key + ":answer", text, IsAggregate: true, IsFinalResponse: true)],
+            Context = new(scenario == "other-view" ? "t3:other" : view),
+            ResponseCycleKey = key,
+            T3PromptHash = scenario == "other-prompt" ? "different" : "prompt"
+        };
+        if (scenario == "detour") Feed(final with { Context = new("t3:elsewhere") }, 50);
+        Feed(final, 124);
+        Equal(queue.State.IsContextSuspended, true);
+        Feed(final, 1081);
+        Equal(queue.State.IsContextSuspended, false);
+        Equal(queue.State.PendingItemCount, 0);
+        Feed(final, 1600);
+        if (scenario == "same")
+            await DrainAsync(speech, queue, [second, third, ending]);
+        Feed(final, 2000);
+        Equal(speech.StartedCount, scenario == "same" ? 5 : 2);
+        Equal(queue.State.PendingItemCount, 0);
+
+        void Feed(WindowTextSnapshot snapshot, int milliseconds)
+        {
+            now += TimeSpan.FromMilliseconds(milliseconds);
             session.ProcessSnapshot(snapshot, now, ref changed);
             session.ProcessSettled(now, ref changed);
         }
@@ -179,7 +308,7 @@ internal static class CompletedResponseRevisionChecks
         }
     }
 
-    private static async Task CheckSingleStreamedOpeningAsync(string mode, bool newTurn = false)
+    private static async Task CheckSingleStreamedOpeningAsync(string mode, bool newTurn = false, bool singleSentence = false)
     {
         const string thought = "I am checking the earlier synthetic evidence.";
         const string opening = "This completed response is now ready.";
@@ -187,8 +316,8 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
-        const string cycle = "codex-message:single-final-opening";
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
+        var cycle = singleSentence ? "t3-message:single-final" : "codex-message:single-final-opening";
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         void Working(string body) => session.AppendChanges([new(body, true, true, cycle + ":working",
@@ -207,7 +336,7 @@ internal static class CompletedResponseRevisionChecks
             await WaitUntilAsync(() => !queue.State.IsSpeaking);
         }
         var finalKey = (newTurn ? "codex-message:different-turn" : cycle) + ":answer";
-        session.AppendChanges([new(opening + " " + ending, true, true, finalKey,
+        session.AppendChanges([new(singleSentence ? opening : opening + " " + ending, true, true, finalKey,
             ContainerKey: finalKey, GroupKey: finalKey, IsFinalResponse: true)], ref changedAt);
         if (mode == "preparing")
         {
@@ -216,8 +345,9 @@ internal static class CompletedResponseRevisionChecks
         }
         if (mode is "speaking" or "preparing") speech.Complete();
         if (mode == "pending") queue.Resume();
-        await DrainAsync(speech, queue, mode == "pending" || newTurn ? [opening, ending] : [ending]);
-        Equal(speech.StartedCount, newTurn ? 4 : 3);
+        string[] remaining = mode == "pending" || newTurn ? [opening] : [];
+        await DrainAsync(speech, queue, singleSentence ? remaining : [.. remaining, ending]);
+        Equal(speech.StartedCount, singleSentence ? 2 : newTurn ? 4 : 3);
     }
 
     private static async Task CheckNewIntroductionOrderingAsync(string mode)
@@ -304,7 +434,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:late-final-opening";
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
@@ -335,7 +465,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -368,7 +498,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -399,7 +529,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("t3:view")), DateTimeOffset.UtcNow);
         var changedAt = DateTimeOffset.MinValue;
         var working = cycle + ":working";
@@ -430,7 +560,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService { DelayPreparation = mode == "preparing" };
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:filtered-occurrences";
         WindowTextSnapshot Snapshot(string body, bool final) => new([
             new(cycle + (final ? ":answer" : ":working"), body,
@@ -503,7 +633,7 @@ internal static class CompletedResponseRevisionChecks
         using var speech = new ControlledSpeechService();
         using var queue = new MonitoringSpeechQueue(speech);
         using var session = new WindowTextMonitoringSession(new IntPtr(1), settleCodexThoughts: false);
-        session.TextAvailable += (_, e) => PulseReader.PulseReaderApplicationContext.EnqueueMonitoredText(queue, e);
+        session.TextAvailable += (_, e) => MonitoringPlaybackBuffer.EnqueueMonitoredText(queue, e);
         const string cycle = "codex-message:published-occurrences";
         var changedAt = DateTimeOffset.MinValue;
         session.EstablishBaseline(new([], ResponseCycleKey: cycle, Context: new("view")), DateTimeOffset.UtcNow);
@@ -773,12 +903,14 @@ internal static class CompletedResponseRevisionChecks
         private TaskCompletionSource<SpeechStartResult>? _preparation;
         public bool DelayPreparation { get; set; }
         public int StartedCount { get; private set; }
+        public PlaybackOutcome LastOutcome { get; private set; }
         public SpeechPlaybackState State { get; private set; }
         public event EventHandler? SpeakingStateChanged;
 
         public Task<SpeechStartResult> TrySpeakAsync(string text)
         {
             State = DelayPreparation ? SpeechPlaybackState.Preparing : SpeechPlaybackState.Speaking;
+            LastOutcome = PlaybackOutcome.Unknown;
             StartedCount++;
             _started.Writer.TryWrite(text);
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
@@ -794,8 +926,10 @@ internal static class CompletedResponseRevisionChecks
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             _preparation!.TrySetResult(SpeechStartResult.Success());
         }
-        public void Complete()
+        public void Complete() => End(PlaybackOutcome.Completed);
+        private void End(PlaybackOutcome outcome)
         {
+            LastOutcome = outcome;
             State = SpeechPlaybackState.Idle;
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -813,7 +947,7 @@ internal static class CompletedResponseRevisionChecks
             SpeakingStateChanged?.Invoke(this, EventArgs.Empty);
             return true;
         }
-        public void Stop() => Complete();
+        public void Stop() => End(PlaybackOutcome.Stopped);
         public void Dispose() => _started.Writer.TryComplete();
     }
 }

@@ -12,7 +12,8 @@ internal sealed class T3ResponseHistory
     private const int MinimumRemountedWords = 48;
     private readonly Dictionary<(string View, string Response), CompletedReply> _replies = new();
     private readonly Queue<(string View, string Response)> _order = new();
-    private readonly Dictionary<(string View, string Unit), (string Response, int Occurrences)> _publishedUnits = new();
+    private readonly Dictionary<(string View, string Unit), (string Response, int Occurrences, long Position)> _publishedUnits = new();
+    private long _publicationPosition;
     private readonly Queue<(string View, string Unit)> _publicationOrder = new();
     private string _view = "";
     private string _baselineResponse = "";
@@ -21,6 +22,7 @@ internal sealed class T3ResponseHistory
     private string _remountedResponse = "";
     private bool _restoringView;
     private bool _hasNewPrompt;
+    private bool _promptVisible;
 
     public void EstablishBaseline(WindowTextSnapshot snapshot)
     {
@@ -37,7 +39,8 @@ internal sealed class T3ResponseHistory
 
     public void ObservePrompt(WindowTextSnapshot snapshot)
     {
-        _hasNewPrompt = snapshot.T3HasNewPrompt && Tracks(snapshot.ResponseCycleKey)
+        _promptVisible = snapshot.T3PromptVisible;
+        _hasNewPrompt = snapshot.HasNewPrompt && Tracks(snapshot.ResponseCycleKey)
             && snapshot.ResponseCycleKey != _baselineResponse;
         if (_hasNewPrompt) _restoringView = false;
         if (!Tracks(snapshot.ResponseCycleKey)
@@ -128,7 +131,7 @@ internal sealed class T3ResponseHistory
                 count = baseline ? Math.Max(count, previous.Occurrences) : count + previous.Occurrences;
         }
         else _publicationOrder.Enqueue(key);
-        _publishedUnits[key] = (response, count);
+        _publishedUnits[key] = (response, count, baseline ? 0 : ++_publicationPosition);
         while (_publicationOrder.Count > PublishedUnitLimit)
             _publishedUnits.Remove(_publicationOrder.Dequeue());
     }
@@ -157,6 +160,61 @@ internal sealed class T3ResponseHistory
             }
             retained.Add(unit);
         }
+        return retained;
+    }
+
+    public int KnownRemountedPrefixLength(string response, string text, WindowTextFingerprinter fingerprinter)
+    {
+        // After losing all live rows, only accept a trailing update if the
+        // entire preceding passage is positively identified as older speech.
+        var end = text.LastIndexOf('\n');
+        if (end <= 0 || _publishedUnits.Count == 0 || !ShouldCheckHistoricalOpening(response)) return 0;
+        var accumulator = new WindowTextAccumulator();
+        accumulator.Append(new(text[..end], true, true, response + ":working"));
+        var units = accumulator.TakeCompletedUnits(flushIncomplete: true);
+        return units.Count > 0 && FilterRemountedPassages(response, units, fingerprinter).Count == 0 ? end : 0;
+    }
+
+    // When the prompt is out of view the provider can insert a slice of one
+    // older response anywhere in the working text, even as a pure append.
+    // Require consecutive, exact published sentences from that response.
+    public IReadOnlyList<string> FilterRemountedPassages(string response, IReadOnlyList<string> units,
+        WindowTextFingerprinter fingerprinter)
+    {
+        // A visible prompt separates a deliberate quotation from prior turns,
+        // even when its predecessor was virtualized before we could see it.
+        if (_promptVisible || !ShouldCheckHistoricalOpening(response) || units.Count < MinimumRemountedUnits
+            || _publishedUnits.Count == 0) return units;
+        List<string>? retained = null;
+        var keepFrom = 0;
+        var start = 0;
+        var words = 0;
+        string? source = null;
+        long position = 0;
+        for (var index = 0; index <= units.Count; index++)
+        {
+            (string Response, int Occurrences, long Position) prior = default;
+            var known = index < units.Count
+                && _publishedUnits.TryGetValue((_view, fingerprinter.CreateTextHash(units[index])), out prior)
+                && prior.Response != response && prior.Position > 0;
+            if (!known || source != prior.Response || prior.Position != position + 1)
+            {
+                if (index - start >= MinimumRemountedUnits && words >= MinimumRemountedWords)
+                {
+                    retained ??= [];
+                    for (var i = keepFrom; i < start; i++) retained.Add(units[i]);
+                    keepFrom = index;
+                }
+                start = known ? index : index + 1;
+                words = 0;
+            }
+            if (!known) continue;
+            source = prior.Response;
+            position = prior.Position;
+            words += fingerprinter.Tokenize(units[index]).Count;
+        }
+        if (retained is null) return units;
+        for (var i = keepFrom; i < units.Count; i++) retained.Add(units[i]);
         return retained;
     }
 

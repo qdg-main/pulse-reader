@@ -23,8 +23,6 @@ internal interface ISelectedTextCapturePlatform
 
     bool PostCopyMessage(IntPtr windowHandle);
 
-    void RestoreForegroundWindow(IntPtr windowHandle);
-
     bool SendCopyShortcut();
 }
 
@@ -60,9 +58,6 @@ internal sealed class WindowsSelectedTextCapturePlatform : ISelectedTextCaptureP
     }
 
     public bool PostCopyMessage(IntPtr windowHandle) => NativeInput.PostCopyMessage(windowHandle);
-
-    public void RestoreForegroundWindow(IntPtr windowHandle) =>
-        NativeInput.RestoreForegroundWindow(windowHandle);
 
     public bool SendCopyShortcut() => NativeInput.SendCopyShortcut();
 }

@@ -4,6 +4,9 @@ internal static class CachedCodexTranscriptChecks
 {
     internal static void Run()
     {
+        CheckSharedWorkingGroup();
+        foreach (var settled in new[] { false, true })
+            foreach (var changed in new[] { false, true }) CheckFollowUp(settled, changed);
         CheckAssistantOnlyTurn(updatedLayout: false);
         CheckAssistantOnlyTurn(updatedLayout: true);
         CheckFinalAfterCollapsedHistory("95 previous messages");
@@ -270,6 +273,81 @@ internal static class CachedCodexTranscriptChecks
             Require(lateMarkerSpeech.SequenceEqual(sentences),
                 "A late completed-work control replayed the opening or lost the unread ending.");
         }
+    }
+
+    private static void CheckSharedWorkingGroup()
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var adapter = new CodexConversationAdapter { IsResponseActive = true };
+        var spoken = new List<string>();
+        session.TextAvailable += (_, item) => spoken.Add(item.Text);
+        WindowTextSnapshot Read(string body) => WindowTextSnapshotReader.ReadCachedCodexFrame(
+            new("view", 50026, "", "thread-scroll-container", "group", [
+                new("turn", 50026, "", "relative shrink-0", "group", [
+                    new("user", 50020, "You said:", "sr-only", "heading", []),
+                    new("prompt", 50026, "", "bg-user-message", "group", [
+                        new("question", 50020, "Check the totals.", "", "", [])]),
+                    new("heading", 50020, "ChatGPT said:", "sr-only", "heading", []),
+                    new("paragraph", 50026, "", "Paragraph-test", "group", [
+                        new("reply", 50020, body, "", "description", [])])])]), "view", fp, adapter);
+        const string revised = "I am checking the second batch.";
+        const string answer = "The totals match.";
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        session.EstablishBaseline(Read(""), now);
+        var draft = Read("I am checking the first batch.");
+        Require(draft.Blocks is [{ IsFinalResponse: false }], "Codex progress became a final answer.");
+        session.ProcessSnapshot(draft, now, ref last);
+        session.ProcessSnapshot(Read(revised), now.AddSeconds(1), ref last);
+        session.ProcessSettled(now.AddSeconds(3.5), ref last);
+        Require(spoken.Count == 0, "An unstable update escaped before its correction settled.");
+        session.ProcessSettled(now.AddSeconds(5), ref last);
+        session.ProcessSnapshot(Read(revised), now.AddSeconds(6), ref last);
+        Require(spoken.SequenceEqual([revised]), "The corrected update was lost or repeated.");
+        adapter.IsResponseActive = false;
+        var final = Read(answer);
+        Require(final.Blocks is [{ IsFinalResponse: true }], "The idle answer remained a working update.");
+        session.ProcessSnapshot(final, now.AddSeconds(7), ref last);
+        session.ProcessSettled(now.AddSeconds(9), ref last);
+        Require(spoken.SequenceEqual([revised, answer]), "The final answer replayed the update.");
+    }
+
+    private static void CheckFollowUp(bool settled, bool changed)
+    {
+        using var fp = new WindowTextFingerprinter();
+        using var session = new WindowTextMonitoringSession(new IntPtr(1));
+        var publications = new List<(string Text, long Turn)>();
+        session.TextAvailable += (_, item) => publications.Add((item.Text, item.PlaybackTurn));
+        var adapter = new CodexConversationAdapter();
+        const string first = "First sentence. Another sentence.";
+        const string second = "The next answer.";
+        CachedCodexTranscriptNode Prompt(string id) =>
+            new(id, 50026, "", "bg-user-message", "group", [new(id + "-text", 50020, id, "", "", [])]);
+        CachedCodexTranscriptNode Answer(string id, string body) =>
+            new(id, 50026, "", "relative shrink-0", "group", [
+                new(id + "-header", 50020, "ChatGPT said:", "sr-only", "heading", []),
+                new(id + "-p", 50026, "", "Paragraph-test", "group", [
+                    new(id + "-text", 50020, body, "", "description", [])])]);
+        WindowTextSnapshot Read(params CachedCodexTranscriptNode[] rows) =>
+            WindowTextSnapshotReader.ReadCachedCodexFrame(
+                new("view", 50026, "", "transcriptContent-test", "group", rows), "view", fp, adapter);
+        var now = DateTimeOffset.UtcNow;
+        var last = DateTimeOffset.MinValue;
+        var prompt = Prompt("first");
+        session.EstablishBaseline(Read(prompt), now);
+        session.ProcessSnapshot(Read(prompt, Answer("one", first)), now, ref last);
+        if (settled) session.ProcessSettled(now = now.AddSeconds(2), ref last);
+        var next = Read(prompt, Answer("one", changed ? "Rewritten." : first), Prompt("second"), Answer("two", second));
+        Require(next.PreviousReplyConfirmed == !changed, "Codex did not check the previous answer body.");
+        session.ProcessSnapshot(next, now.AddMilliseconds(100), ref last);
+        session.ProcessSettled(now.AddSeconds(3), ref last);
+        if (changed && !settled)
+            Require(publications.Select(p => p.Text).SequenceEqual([second]), "Unconfirmed Codex draft escaped.");
+        else
+            Require(publications.Select(p => p.Text).SequenceEqual(["First sentence.", "Another sentence.", second])
+                && publications[0].Turn == publications[1].Turn && publications[1].Turn != publications[2].Turn,
+                "A quick Codex follow-up lost the previous final or replaced its queued sentences.");
     }
 
     private static void Require(bool condition, string message)

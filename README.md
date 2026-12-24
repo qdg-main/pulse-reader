@@ -2,7 +2,9 @@
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=flat&logo=githubsponsors)](https://github.com/sponsors/Mark-A-Richardson) [![Latest release](https://img.shields.io/github/v/release/qdg-main/pulse-reader?label=Latest%20release&style=flat)](https://github.com/qdg-main/pulse-reader/releases/latest)
 
-Pulse Reader is a Windows tray utility that reads selected text aloud. Select text in an application, then press `Ctrl + Shift + Space` to start speaking. Press the same hotkey again to stop, or hold it briefly to monitor new text appearing in the current window.
+Pulse Reader is a Windows tray utility that reads text aloud on your computer. Select text and press **Ctrl + Shift + Space** to hear it. Press again to stop.
+
+**Follow a conversation hands-free.** Hold the same shortcut in T3 Code, Codex, LM Studio or Discord to latch onto the window. Pulse Reader skips the existing history and reads new replies while you work elsewhere. Hold the shortcut again in that window to detach. [See what each app supports](#supported-applications).
 
 **[Download for Windows](https://github.com/qdg-main/pulse-reader/releases/latest)**
 
@@ -18,7 +20,7 @@ Kokoro runs locally with `af_heart` as the default voice. After the first model 
 - Provides Windows voice selection, speed, volume, and preview controls
 - Keeps the tray application responsive while speech loads and plays
 - Shows floating controls for pause, resume, reading-unit navigation, and stop
-- Can monitor one window and read newly appearing accessibility text as it arrives
+- [Monitors a window](#window-monitoring) for new messages in T3 Code, Codex, LM Studio and Discord
 - Supports start-with-Windows registration for the current user
 - Checks quietly for stable releases, with an opt-out and a manual tray-menu update action
 
@@ -75,13 +77,38 @@ Pulse Reader starts in the Windows notification area. Double-click the tray icon
 4. Drag the control bar to keep it elsewhere for the current playback session. Hover over it to reveal the pin and stop controls. A position pinned inside the source window follows that relative window position on future reads; one pinned outside it stays monitor-relative. The bar does not move with a window during playback. Unpinning keeps the current position until playback ends and restores automatic placement next time.
 5. Press `Ctrl + Shift + Space` again at any point to stop immediately.
 
-To follow a live text feed, hold `Ctrl + Shift + Space` for about two-thirds of a second while its window is active. The control bar appears when the hold is recognised; you do not need to release the keys to attach. If text is selected, Pulse Reader copies and reads that first after release; otherwise, existing text becomes the baseline and only later additions are spoken. The controls fade away while the monitored window is idle and reappear when speech begins or the pointer approaches their position. Pause buffers new text, and the stop control or the tray's **Stop monitoring** command detaches.
-
-While monitoring, a normal hotkey press in another window reads that selection after the current monitored sentence. The control bar moves to the manual selection's window, then returns to the monitored window afterward. Press the hotkey once to stop manual playback, or use its close button; neither detaches monitoring. Press again to read a new selection. Holding the hotkey on the monitored window again detaches; holding it on another window transfers monitoring there.
-
-See [window monitoring details](docs/configuration.md#window-monitoring) for Codex, LM Studio, T3 Code, and Discord behaviour.
-
 Open Settings to choose the speech backend, voice, optional voice blend, contextual pronunciation, speed, volume, hotkey, playback controls, and start-with-Windows behaviour. Selecting a voice plays a short preview.
+
+## Window monitoring
+
+Listen to new messages while you work in another window. Open a conversation at its newest message and hold **Ctrl + Shift + Space** for about two-thirds of a second. A rising tone confirms that Pulse Reader has attached to the window. It skips existing history. If you selected text, it reads that selection first when you release the keys.
+
+### Supported applications
+
+Pulse Reader 1.1.0 includes dedicated monitoring for these applications.
+
+| Application | What Pulse Reader follows |
+| --- | --- |
+| T3 Code | Assistant updates and final replies in the active thread. Tool activity and file changes stay silent. |
+| Codex | Assistant progress and final replies, plus incoming messages in Dot. |
+| LM Studio | Model replies. Expand the thinking panel during generation to hear thinking as well. |
+| Discord | Display names and new messages in channels, threads, direct messages and voice-channel text chats. |
+
+**Other applications and websites** may work if Windows can identify a single conversation feed. This includes some embedded live chats. Compatibility outside the supported list is not guaranteed. If Pulse Reader cannot identify the conversation or confirm the order of new messages, it stays quiet or skips uncertain updates. You can still select text to read it manually.
+
+### Control playback
+
+- **Pause** queues incoming messages. The control bar fades when idle and returns when speech starts or you move the pointer near it.
+- **Read a selection elsewhere** by pressing the hotkey briefly in another window. The selection plays after the current sentence. The control bar follows the temporary reading and returns afterward. Press the hotkey again to stop the temporary reading and keep monitoring.
+- **Move monitoring** by holding the hotkey in a different window. To detach, hold it again in the monitored window, use the monitoring bar's stop control or choose **Stop monitoring** in the tray menu.
+
+See [monitoring settings and app behaviour](docs/configuration.md#window-monitoring) or [troubleshoot missed messages](docs/troubleshooting.md#monitoring-misses-or-repeats-text).
+
+### Request or contribute support for another application
+
+[Open an issue](https://github.com/qdg-main/pulse-reader/issues/new) or start a conversation in [GitHub Discussions](https://github.com/qdg-main/pulse-reader/discussions). Include the app name and version, which conversation or panel you want read aloud, and what should stay silent. Please remove private details from examples. Adding support depends on whether the maintainer can access the app for testing and what the app exposes through Windows accessibility.
+
+Pull requests for new integrations are welcome. See the [monitoring developer guide](docs/development.md#adding-an-application-integration) for implementation and testing guidance. The maintainer reviews contributions before merging.
 
 ## First Kokoro request
 
@@ -93,7 +120,7 @@ The application uses the CPU-only Kokoro runtime and does not reserve GPU memory
 
 Pulse Reader first uses the normal Windows copy path. If that produces no text or the clipboard is temporarily unavailable, it makes one bounded Windows UI Automation attempt against the original active window. This recovers selections from compatible custom controls without changing the clipboard. Applications that expose neither a copyable selection nor the UI Automation `TextPattern`, or that run at a higher integrity level, may still not provide a selection. Pulse Reader does not use OCR.
 
-Window monitoring also depends on the source exposing visible text through Windows UI Automation. Pulse Reader reads completed sentences and short settled fragments rather than every arriving token, and filters editable text, repeated submissions, and rapidly changing status labels. It ignores the initial accessibility snapshot, stays attached when another window is active, and stops automatically if the source window closes. Some canvases, terminals, elevated applications, and virtualized or inaccessible content may not expose a usable stream.
+Window monitoring uses Windows UI Automation. Some canvases, terminals and elevated applications expose no usable feed. Closing the monitored window stops monitoring.
 
 Pulse Reader restores regular clipboard formats after capturing a selection. If another application changes the clipboard before restoration, Pulse Reader leaves the newer contents in place instead of overwriting them. It warns when an application-specific format could not be cloned or restored. Pulse Reader does not manage Windows Clipboard History, and some delayed formats may not survive the temporary copy operation.
 

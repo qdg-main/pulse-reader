@@ -25,69 +25,79 @@ internal sealed class ConfigurationService
 
     public string ConfigPath { get; }
 
+    private bool _preserveOriginal;
+
     public ConfigurationLoadResult LoadOrCreate()
     {
         try
         {
-            if (File.Exists(ConfigPath))
+            // Read directly so an access failure is never mistaken for a new profile.
+            using var json = JsonDocument.Parse(File.ReadAllText(ConfigPath));
+            if (json.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException();
+            try
             {
-                var json = File.ReadAllText(ConfigPath);
-                var configuration = JsonSerializer.Deserialize<AppConfiguration>(json, SerializerOptions);
-
-                if (configuration is not null
-                    && HotkeyDefinition.TryCreate(configuration.Hotkey, out var configuredHotkey)
-                    && KokoroSpeechSettings.IsValid(
-                        configuration.KokoroVoice,
-                        configuration.SpeechSpeed,
-                        configuration.SpeechVolume,
-                        configuration.KokoroSecondaryVoice,
-                        configuration.KokoroPrimaryVoiceWeight)
-                    && WindowsSpeechSettings.IsValid(
-                        configuration.WindowsVoice,
-                        configuration.WindowsSpeechRate,
-                        configuration.WindowsSpeechVolume)
-                    && new PlaybackIslandPinState(
-                        configuration.PlaybackControlsPinned,
-                        configuration.PlaybackControlsPinnedX,
-                        configuration.PlaybackControlsPinnedY,
-                        configuration.PlaybackControlsPinAnchor,
-                        configuration.PlaybackControlsWindowPinnedX,
-                        configuration.PlaybackControlsWindowPinnedY).IsValid())
+                var loaded = json.RootElement.Deserialize<AppConfiguration>(SerializerOptions);
+                if (loaded is not null && Valid(loaded))
                 {
-                    return new ConfigurationLoadResult(
-                        configuration,
-                        configuredHotkey,
-                        false,
-                        null);
+                    HotkeyDefinition.TryCreate(loaded.Hotkey, out var configured);
+                    _preserveOriginal = false;
+                    return new(loaded, configured, false, null);
                 }
             }
+            catch (JsonException) { /* Recover the individually valid fields below. */ }
 
-            var defaultHotkey = HotkeyDefinition.Default;
-            TrySaveDefaults();
-            return new ConfigurationLoadResult(
-                AppConfiguration.Default,
-                defaultHotkey,
-                true,
-                null);
+            var validFields = new Dictionary<string, JsonElement>();
+            var recovered = false;
+            foreach (var property in json.RootElement.EnumerateObject())
+            {
+                // Validate properties independently. A broken nested hotkey or enum
+                // must not reset unrelated voice, update and playback preferences.
+                try
+                {
+                    var value = JsonSerializer.Deserialize<AppConfiguration>(
+                        "{" + JsonSerializer.Serialize(property.Name) + ":" + property.Value.GetRawText() + "}", SerializerOptions);
+                    if (value is null || !Valid(value)) { recovered = true; continue; }
+                    // Retain only valid input fields. Missing properties inherit their normal defaults.
+                    validFields[property.Name] = property.Value;
+                }
+                catch (JsonException) { recovered = true; }
+            }
+            var settings = JsonSerializer.Deserialize<AppConfiguration>(
+                JsonSerializer.Serialize(validFields), SerializerOptions)!;
+            HotkeyDefinition.TryCreate(settings.Hotkey, out var hotkey);
+            _preserveOriginal = recovered;
+            return new(settings, hotkey, recovered, recovered
+                ? "Pulse Reader kept your valid settings and used defaults for invalid values. The original will be backed up on save."
+                : null);
         }
-        catch (Exception exception) when (exception is IOException
-                                          or UnauthorizedAccessException
-                                          or JsonException)
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            TrySaveDefaults();
-            return new ConfigurationLoadResult(
-                AppConfiguration.Default,
-                HotkeyDefinition.Default,
-                true,
-                "Pulse Reader could not read its configuration and is using Kokoro with Ctrl + Shift + Space.");
+            TrySave(AppConfiguration.Default, out var warning);
+            return new(AppConfiguration.Default, HotkeyDefinition.Default, true, warning);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _preserveOriginal = true;
+            return new(AppConfiguration.Default, HotkeyDefinition.Default, true,
+                "Pulse Reader could not read its configuration. Using defaults without replacing the original file.");
         }
     }
+
+    private static bool Valid(AppConfiguration value) =>
+        Enum.IsDefined(value.SpeechBackend)
+        && HotkeyDefinition.TryCreate(value.Hotkey, out _)
+        && KokoroSpeechSettings.IsValid(value.KokoroVoice, value.SpeechSpeed, value.SpeechVolume,
+            value.KokoroSecondaryVoice, value.KokoroPrimaryVoiceWeight)
+        && WindowsSpeechSettings.IsValid(value.WindowsVoice, value.WindowsSpeechRate, value.WindowsSpeechVolume)
+        && new PlaybackIslandPinState(value.PlaybackControlsPinned, value.PlaybackControlsPinnedX,
+            value.PlaybackControlsPinnedY, value.PlaybackControlsPinAnchor, value.PlaybackControlsWindowPinnedX,
+            value.PlaybackControlsWindowPinnedY).IsValid();
 
     public bool TrySave(AppConfiguration configuration, out string? error)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var temporaryPath = ConfigPath + ".tmp";
+        var temporaryPath = ConfigPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
         try
         {
@@ -96,7 +106,12 @@ internal sealed class ConfigurationService
             File.WriteAllText(
                 temporaryPath,
                 JsonSerializer.Serialize(configuration, SerializerOptions) + Environment.NewLine);
-            File.Move(temporaryPath, ConfigPath, true);
+            if (_preserveOriginal)
+            {
+                File.Replace(temporaryPath, ConfigPath, ConfigPath + "." + Guid.NewGuid().ToString("N") + ".bak");
+                _preserveOriginal = false;
+            }
+            else File.Move(temporaryPath, ConfigPath, true);
             error = null;
             return true;
         }
@@ -116,21 +131,6 @@ internal sealed class ConfigurationService
         }
     }
 
-    private void TrySaveDefaults()
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(ConfigPath)!;
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(
-                ConfigPath,
-                JsonSerializer.Serialize(AppConfiguration.Default, SerializerOptions) + Environment.NewLine);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // The utility can still run with in-memory defaults when this location is unavailable.
-        }
-    }
 }
 
 internal sealed record ConfigurationLoadResult(

@@ -58,7 +58,7 @@ The default configuration is:
 }
 ```
 
-Manual edits take effect at the next launch. If the file is missing or invalid, Pulse Reader recreates it with the default Kokoro settings and `Ctrl + Shift + Space` hotkey.
+Manual edits take effect at the next launch. A missing file is created with the default Kokoro settings and `Ctrl + Shift + Space` hotkey. If a setting is invalid, Pulse Reader uses its default while keeping other valid preferences. When the entire file is unreadable, it starts with defaults in memory. Saving recovered settings preserves the previous file as `config.json.<unique-id>.bak` in the same folder.
 
 ## Update checks
 
@@ -90,9 +90,9 @@ including in all-users installations:
 
 The classifier writes these process-output snapshots after successful startup
 or a startup failure.
-Release builds do not create window-monitoring traces. A Debug build can record
-one when explicitly launched with `--monitor-diagnostics`; see
-[monitoring diagnostics](development.md#window-monitoring).
+
+Standard Release builds do not create window-monitoring traces. For testing
+with an opt-in diagnostic build, see [monitoring diagnostics](development.md#monitoring-diagnostics).
 
 ## Installation scope and cleanup
 
@@ -157,7 +157,7 @@ choices. Unrelated registry values remain untouched.
 
 `windowsVoice` accepts the name of an enabled local Windows speech voice or `null` for the Windows default. `windowsSpeechRate` accepts `-10` through `10`, and `windowsSpeechVolume` accepts `0` through `100`. Pulse Reader uses the Windows default if a saved voice is no longer installed.
 
-Kokoro and Windows settings are saved independently. Using Kokoro still leaves Windows speech available as an automatic fallback.
+Kokoro and Windows settings are saved independently. Both voices use the same basic text formatting, including when Windows speech takes over after a Kokoro failure. The optional contextual pronunciation model and reading-unit navigation are available only with Kokoro.
 
 ## Optional contextual pronunciation
 
@@ -200,7 +200,17 @@ Pulse Reader processes every approved occurrence in the selection. Playback begi
 
 An unpinned bar anchors near the bottom center of the source window when Windows exposes usable window bounds. Otherwise, it uses the bottom center of the active monitor. Dragging changes the position for the current playback session. Pinning inside the source window keeps the same relative window position on later reads; pinning outside it keeps the same relative monitor position. A visible bar does not follow a window that moves or resizes. If the window changes, Pulse Reader only recalculates the saved relationship after the bar is deliberately dragged.
 
+## Reading web links
+
+Select an address on its own to hear it in full. You can also select several addresses together. Pulse Reader makes this decision for the whole selection, so a link on a separate line inside a longer passage still counts as part of that passage.
+
+In prose and monitored messages, Pulse Reader reads the label of a named Markdown link. It can also skip a long destination in parentheses after a label. A short address such as `https://example.com/help` becomes “example dot com slash help”. Long addresses, tracking parameters and strings of IDs usually become a short cue such as “Discord link” or “link to example dot com”.
+
+These rules use the text supplied by the application. If the application supplies only the label, select the address itself to hear the destination. The rules work locally with both speech engines and leave the source text unchanged.
+
 ## Window monitoring
+
+See the [supported applications](../README.md#supported-applications) for an overview. Other applications may work through Windows UI Automation, but compatibility is not guaranteed. You can [request support or contribute an integration](../README.md#request-or-contribute-support-for-another-application).
 
 Temporary selected-text playback uses the same visible control bar at the selection's source window. Only one bar is shown: the monitored window's bar returns afterward, retaining its session drag position. Pin preferences remain shared. Pause and resume on the manual bar affect that reading, not the monitoring pause preference. Its close button stops the manual reading without detaching the monitored window; the monitoring bar's close button still detaches.
 
@@ -210,11 +220,21 @@ If monitoring was paused partway through a sentence, manual reading temporarily 
 
 Window monitoring is activated per session rather than stored as a persistent setting. Hold the configured hotkey for about 650 ms to attach to the active window. The control bar appears at the threshold without waiting for release, then shows the listening state once capture is ready. A short rising three-pulse sound confirms successful attachment instead of a Windows notification. Holding the hotkey again on the same window detaches with the falling version; the close button and tray-menu stop action remain silent. If text was selected, copying that selection waits until the keys are released. Hold the hotkey on another window to transfer the session. A normal hotkey press retains the existing selected-text behaviour. If attachment or the capture worker fails, a Windows notification still reports the problem; hold the hotkey again to reattach.
 
+An attachment sound confirms the window is being watched. Automatic speech waits for one identifiable conversation. Outside the dedicated integrations, Pulse Reader recognises an accessibility log, an article feed or a message list named **Chat messages** or **Conversation messages**. A side panel also needs a conversation label on the feed or its enclosing group. Ordinary documents and changing labels stay silent.
+
+Some embedded live chats identify a separate scrolling message area and provide an author and a message body for each post. Pulse Reader can read new message bodies in these chats when the list is at the bottom. Author labels, badges and chat controls stay silent. Posts containing only images or emotes may be skipped.
+
+Pulse Reader can follow a scrolling conversation when the app reports that the view is at the bottom and enough messages remain in the same order. Scrolling back, opening a second conversation or a dialog, or losing track of the message order can suspend reading. When the feed settles, Pulse Reader treats the visible messages as history. Select and read text manually if you want to hear something it skipped.
+
 In Codex, changing conversation views stops the old monitored speech and treats the new view's existing text as a fresh baseline. Scrolling through an existing final answer does not read it automatically; select that text and use the normal hotkey to read it. Leaving the conversation view suspends monitoring without detaching; returning resumes after the view settles. Hiding the sidebar or opening a non-modal thread-status popover does not interrupt monitoring; the popover's contents are not read. Full modal dialogs still suspend monitoring. An uncertain view rebuild is also baselined conservatively, so updates arriving during that transition may not be read. Manual selections and an explicit playback pause remain under your control.
+
+For Dot in Codex, keep the conversation at the newest message. Pulse Reader follows new incoming replies and skips your own messages, controls and edits to older replies. It may skip a reply if it cannot distinguish the incoming message from a preview.
 
 In LM Studio, leave the thinking panel collapsed to hear only the answer. Expand it during generation to also hear thinking. Collapsing finishes the current sentence, and reopening resumes unread thinking without replaying completed sentences. Once the answer starts arriving, remaining thinking is skipped; expanding an older completed response does not automatically read its thoughts.
 
-In T3 Code, attach with one chat visible and stay near the bottom of its timeline to hear new assistant updates and replies. Your messages, tool activity, and changed-file summaries stay silent. Changing chats or returning from settings starts with a fresh baseline, so existing messages aren't replayed. Monitoring pauses when more than one chat pane is visible.
+In T3 Code, attach with one chat visible and stay near the bottom of its timeline to hear new assistant updates and replies. Your messages, tool activity and changed-file summaries stay silent. Changing chats or returning from settings starts with a fresh baseline. Monitoring pauses when more than one chat pane is visible.
+
+While a completed T3 reply is playing, you can scroll back or open an image preview in the same thread. Queued speech continues while capture pauses. Return to the newest messages to follow new replies. Text that appeared during the pause may be skipped. Asking a follow-up in the same thread keeps the unread sentences of the previous answer in the queue.
 
 In Discord, Pulse Reader reads each new message's display name and body, excluding timestamps, badges, reactions, and reply previews. Changing channels establishes a fresh baseline without reading the existing history. Channels, threads, DMs, and voice-channel text panels have passed listening tests. Own-message suppression uses recently observed composer text, so a message typed and sent between captures can still be read back.
 

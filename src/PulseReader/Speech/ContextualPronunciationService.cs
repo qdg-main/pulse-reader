@@ -26,7 +26,7 @@ internal sealed record ContextualPronunciationProgress(
     int ResolvedUnitIndex,
     bool IsFinal);
 
-internal sealed class ContextualPronunciationService : IContextualPronunciationProcessor
+internal sealed class ContextualPronunciationService : IContextualPronunciationProcessor, IAsyncDisposable
 {
     internal static readonly TimeSpan DefaultMemoryCheckInterval = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(2);
@@ -379,7 +379,9 @@ internal sealed class ContextualPronunciationService : IContextualPronunciationP
         }
     }
 
-    public void Dispose()
+    public void Dispose() => _ = DisposeAsync();
+
+    public async ValueTask DisposeAsync()
     {
         CancellationTokenSource cancellation;
         lock (_stateLock)
@@ -396,18 +398,11 @@ internal sealed class ContextualPronunciationService : IContextualPronunciationP
 
         cancellation.Cancel();
         _memoryTimer.Dispose();
-        if (_requestGate.Wait(TimeSpan.FromSeconds(6)))
-        {
-            try
-            {
-                ResetClassifier();
-            }
-            finally
-            {
-                _requestGate.Release();
-            }
-        }
-
+        // A classifier can be awaiting a continuation on the Windows message loop.
+        // Never block that loop waiting for it to release the gate.
         cancellation.Dispose();
+        await _requestGate.WaitAsync().ConfigureAwait(false);
+        try { await Task.Run(ResetClassifier).ConfigureAwait(false); }
+        finally { _requestGate.Release(); }
     }
 }

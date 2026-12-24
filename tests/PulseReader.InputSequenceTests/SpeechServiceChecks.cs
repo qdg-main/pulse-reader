@@ -4,6 +4,7 @@ internal static class SpeechServiceChecks
 {
     public static async Task RunAsync()
     {
+        await CheckSharedLoadAsync();
         await UsesFallbackAfterPrimaryFailureAsync();
         await UsesFallbackAfterPrimaryExceptionAsync();
         await DoesNotFallbackAfterCancellationAsync();
@@ -12,6 +13,28 @@ internal static class SpeechServiceChecks
         await ControllerRoutesPauseAndResumeAsync();
         await ControllerPreservesAttributionAsync();
         Console.WriteLine("PASS: speech fallback, live backend switching, preview, pause, resume, and stop behavior validate.");
+    }
+
+    private static async Task CheckSharedLoadAsync()
+    {
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var load = new SharedInitialization<int>(token =>
+        {
+            calls++;
+            return pending.Task.WaitAsync(token);
+        });
+        using var cancel = new CancellationTokenSource();
+        var first = load.GetAsync(cancel.Token);
+        cancel.Cancel();
+        try { await first; throw new InvalidOperationException("Cancelled read did not stop waiting."); }
+        catch (OperationCanceledException) { }
+        pending.SetResult(42);
+        Assert(await load.GetAsync(default) == 42 && calls == 1, "Stopping the first reader poisoned engine initialization.");
+        var attempts = 0;
+        using var retry = new SharedInitialization<int>(_ => ++attempts == 1
+            ? Task.FromCanceled<int>(new CancellationToken(true)) : Task.FromResult(42));
+        Assert(retry.GetAsync(default).IsCanceled && await retry.GetAsync(default) == 42, "Cancelled load was not retried.");
     }
 
     private static async Task ControllerPreservesAttributionAsync()
@@ -23,7 +46,7 @@ internal static class SpeechServiceChecks
         var request = new SpeechRequest("{\n\"status\": \"ready\"\n}", "Alice. ");
         var result = await controller.TrySpeakAsync(request);
         Assert(ReferenceEquals(kokoro.LastRequest, request), "The controller flattened attribution before Kokoro could prepare the body.");
-        Assert(result.Started && windows.LastText == request.DisplayText, "Windows fallback lost or duplicated attribution.");
+        Assert(result.Started && ReferenceEquals(windows.LastRequest, request) && windows.LastText == request.DisplayText, "Windows fallback lost or duplicated attribution.");
         windows.Stop();
         var quotation = PulseReader.TextPreparation.SpokenTextFormatter.Format(
             PulseReader.TextPreparation.ReadingUnitAnalyzer.Prepare("> First quotation.\n> Second quotation."));
@@ -40,15 +63,13 @@ internal static class SpeechServiceChecks
             _ => Task.FromResult(SpeechStartResult.Failure("Primary failed.")));
         using var fallback = new FakeSpeechService(
             _ => Task.FromResult(SpeechStartResult.Success()));
-        using var service = new FallbackSpeechService(
-            primary,
-            fallback,
-            "Used Windows speech.");
+        using var service = new SpeechServiceController(PulseReader.Configuration.SpeechBackend.Kokoro,
+            KokoroSpeechSettings.Default, WindowsSpeechSettings.Default, fallback, primary);
 
         var result = await service.TrySpeakAsync("Hello");
 
         Assert(result.Started, "Fallback speech did not start after primary failure.");
-        Assert(result.Warning == "Used Windows speech.", "Fallback warning was not returned.");
+        Assert(result.Warning == SpeechServiceController.KokoroFallbackWarning, "Fallback warning was not returned.");
         Assert(fallback.SpeakAttempts == 1, "Fallback speech was not attempted exactly once.");
         Assert(service.IsSpeaking, "Fallback speaking state was not exposed.");
 
@@ -63,10 +84,8 @@ internal static class SpeechServiceChecks
             _ => throw new InvalidOperationException("Unexpected backend failure."));
         using var fallback = new FakeSpeechService(
             _ => Task.FromResult(SpeechStartResult.Success()));
-        using var service = new FallbackSpeechService(
-            primary,
-            fallback,
-            "Used Windows speech.");
+        using var service = new SpeechServiceController(PulseReader.Configuration.SpeechBackend.Kokoro,
+            KokoroSpeechSettings.Default, WindowsSpeechSettings.Default, fallback, primary);
 
         var result = await service.TrySpeakAsync("Hello");
 
@@ -80,10 +99,8 @@ internal static class SpeechServiceChecks
             _ => Task.FromResult(SpeechStartResult.CanceledResult));
         using var fallback = new FakeSpeechService(
             _ => Task.FromResult(SpeechStartResult.Success()));
-        using var service = new FallbackSpeechService(
-            primary,
-            fallback,
-            "Used Windows speech.");
+        using var service = new SpeechServiceController(PulseReader.Configuration.SpeechBackend.Kokoro,
+            KokoroSpeechSettings.Default, WindowsSpeechSettings.Default, fallback, primary);
 
         var result = await service.TrySpeakAsync("Hello");
 
@@ -97,10 +114,8 @@ internal static class SpeechServiceChecks
             _ => throw new OperationCanceledException());
         using var fallback = new FakeSpeechService(
             _ => Task.FromResult(SpeechStartResult.Success()));
-        using var service = new FallbackSpeechService(
-            primary,
-            fallback,
-            "Used Windows speech.");
+        using var service = new SpeechServiceController(PulseReader.Configuration.SpeechBackend.Kokoro,
+            KokoroSpeechSettings.Default, WindowsSpeechSettings.Default, fallback, primary);
 
         var result = await service.TrySpeakAsync("Hello");
 

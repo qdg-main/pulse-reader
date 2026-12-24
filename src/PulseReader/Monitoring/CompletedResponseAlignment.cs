@@ -4,18 +4,28 @@ namespace PulseReader.Monitoring;
 
 internal static class CompletedResponseAlignment
 {
+    private const int MinimumT3OpeningWords = 12;
+
     internal static IReadOnlyList<string> RestoreT3StreamedBoundaries(IReadOnlyList<string> draft,
         IReadOnlyList<string> final)
     {
         if (draft.Count < 2 || final.Count == 0) return final;
 
-        // T3 can flatten streamed paragraphs into one final paragraph. Only
-        // restore boundaries when multiple complete units match word for word,
-        // including punctuation and casing. Leave any new final text intact.
-        var first = final[0];
-        var finalWords = Regex.Matches(first, @"\S+");
-        if (finalWords.Count < 12) return final;
+        // T3 can merge or split paragraphs after a short heading. Compare
+        // exact words across those boundaries, keeping the location of the
+        // first unmatched word. Never scan beyond the draft plus one word.
         var draftWords = draft.Select(text => Words(text)).ToArray();
+        var limit = draftWords.Sum(words => words.Length) + 1;
+        var finalWords = new List<(int Unit, int Start, int Length)>();
+        for (var unit = 0; unit < final.Count && finalWords.Count < limit; unit++)
+        {
+            foreach (var match in Regex.EnumerateMatches(final[unit], @"\S+"))
+            {
+                finalWords.Add((unit, match.Index, match.Length));
+                if (finalWords.Count == limit) break;
+            }
+        }
+        if (finalWords.Count < MinimumT3OpeningWords) return final;
         var bestStart = -1;
         var bestUnits = 0;
         var bestWords = 0;
@@ -28,14 +38,17 @@ internal static class CompletedResponseAlignment
             {
                 if (words.Length == 0 || matchedWords + words.Length > finalWords.Count) break;
                 var index = 0;
-                while (index < words.Length && first.AsSpan(finalWords[matchedWords + index].Index,
-                    finalWords[matchedWords + index].Length).SequenceEqual(words[index].AsSpan()))
+                while (index < words.Length)
+                {
+                    var word = finalWords[matchedWords + index];
+                    if (!final[word.Unit].AsSpan(word.Start, word.Length).SequenceEqual(words[index])) break;
                     index++;
+                }
                 if (index != words.Length) break;
                 matchedUnits++;
                 matchedWords += words.Length;
             }
-            if (matchedUnits < 2 || matchedWords < 12 || draft[start] == draft[start + 1]) continue;
+            if (matchedUnits < 2 || matchedWords < MinimumT3OpeningWords || draft[start] == draft[start + 1]) continue;
             if (matchedWords == bestWords) ambiguous = true;
             if (matchedWords <= bestWords) continue;
             bestStart = start;
@@ -43,12 +56,16 @@ internal static class CompletedResponseAlignment
             bestWords = matchedWords;
             ambiguous = false;
         }
-        if (bestStart < 0 || ambiguous) return final;
+        if (bestStart < 0 || ambiguous || draft.Skip(bestStart).Take(bestUnits).SequenceEqual(final.Take(bestUnits)))
+            return final;
 
         var restored = draft.Skip(bestStart).Take(bestUnits).ToList();
         if (bestWords < finalWords.Count)
-            restored.Add(first[finalWords[bestWords].Index..]);
-        restored.AddRange(final.Skip(1));
+        {
+            var next = finalWords[bestWords];
+            restored.Add(final[next.Unit][next.Start..]);
+            restored.AddRange(final.Skip(next.Unit + 1));
+        }
         return restored;
     }
 
@@ -62,7 +79,7 @@ internal static class CompletedResponseAlignment
         // A complete trailing run of at least two exact units anchors it.
         // A single substantial sentence has a stricter final-opening check.
         finalOffset = 0;
-        if (draft.Count < 2 || final.Count < 2 || draft[0].Trim() == final[0].Trim()
+        if (draft.Count < 2 || final.Count == 0 || draft[0].Trim() == final[0].Trim()
             || HasRewrittenOpening(draft, final)) return 0;
         var before = draft.Select(unit => unit.Trim()).ToArray();
         var after = final.Select(unit => unit.Trim()).ToArray();
@@ -85,8 +102,8 @@ internal static class CompletedResponseAlignment
             }
         }
         if (bestDraftOffset >= 0) return bestDraftOffset;
-        // Sometimes completion arrives after only the first final sentence
-        // streamed. Require that exact, complete sentence at both boundaries,
+        // The opening can also be the entire final answer. Require that
+        // exact, complete sentence at both boundaries,
         // with no repeated occurrences that could make its position ambiguous.
         // Callers also require the same known response identity. Short phrases,
         // middle-of-answer matches and inserted introductions need more evidence.
@@ -111,7 +128,7 @@ internal static class CompletedResponseAlignment
             return opening;
 
         var first = final[0].Trim();
-        if (Words(first).Length < 12 || first[^1] is not ('.' or '!' or '?')
+        if (Words(first).Length < MinimumT3OpeningWords || first[^1] is not ('.' or '!' or '?')
             || final.Count(unit => unit.Trim() == first) != 1) return null;
         var start = -1;
         for (var index = 0; index < draft.Count; index++)
@@ -129,7 +146,7 @@ internal static class CompletedResponseAlignment
         if (draftPrefixOffset < 2 || finalPrefixOffset < 2) return null;
         var first = final[0].Trim();
         var second = final[1].Trim();
-        if (first == second || Words(first).Length + Words(second).Length < 12) return null;
+        if (first == second) return null;
 
         var start = -1;
         for (var index = 0; index + 1 < draft.Count; index++)
@@ -143,6 +160,12 @@ internal static class CompletedResponseAlignment
         var length = 2;
         while (length < finalPrefixOffset && start + length < draftPrefixOffset
             && draft[start + length].Trim() == final[length].Trim()) length++;
+        // A heading and a short first sentence can precede a long exact
+        // match. Require the same evidence across the whole matching run.
+        var words = 0;
+        for (var index = 0; index < length && words < MinimumT3OpeningWords; index++)
+            words += Words(final[index]).Length;
+        if (words < MinimumT3OpeningWords) return null;
         return (start, length);
     }
 

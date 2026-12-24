@@ -5,6 +5,9 @@ namespace PulseReader.Selection;
 
 internal sealed class SelectedTextCaptureService
 {
+    // All selection routes use this service on the UI thread. A cancelled
+    // transaction still owns the clipboard until its restore finally finishes.
+    private readonly SemaphoreSlim _captureGate = new(1, 1);
     private readonly ISelectedTextCapturePlatform _platform;
     private readonly ISelectedTextAutomationFallback _automationFallback;
     private readonly SelectedTextCaptureTiming _timing;
@@ -37,6 +40,15 @@ internal sealed class SelectedTextCaptureService
     public async Task<SelectedTextCaptureResult> CaptureFromWindowAsync(
         IntPtr selectedApplicationWindow,
         CancellationToken cancellationToken)
+    {
+        try { await _captureGate.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { return SelectedTextCaptureResult.Failed("Selection capture was cancelled."); }
+        try { return await CaptureExclusiveAsync(selectedApplicationWindow, cancellationToken); }
+        finally { _captureGate.Release(); }
+    }
+
+    private async Task<SelectedTextCaptureResult> CaptureExclusiveAsync(
+        IntPtr selectedApplicationWindow, CancellationToken cancellationToken)
     {
         if (selectedApplicationWindow == IntPtr.Zero
             || _platform.GetForegroundWindowHandle() != selectedApplicationWindow)
@@ -99,7 +111,15 @@ internal sealed class SelectedTextCaptureService
                 clipboardChanged = true;
                 expectedSequence = clearResult.SequenceNumber;
 
-                var postedCopySent = _platform.PostCopyMessage(selectedControlWindow);
+                // Snapshot and clear can both yield while a different window
+                // becomes active. Abort both copy routes, but still restore.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_platform.GetForegroundWindowHandle() != selectedApplicationWindow)
+                {
+                    automationAllowed = false;
+                    error = "The original application is no longer active.";
+                }
+                var postedCopySent = automationAllowed && _platform.PostCopyMessage(selectedControlWindow);
                 var postedObservation = CopiedTextObservation.Unchanged(expectedSequence);
                 if (postedCopySent)
                 {
@@ -120,7 +140,7 @@ internal sealed class SelectedTextCaptureService
                     }
                 }
 
-                if (selectedText is null
+                if (automationAllowed && selectedText is null
                     && (!postedCopySent || !postedObservation.ClipboardChanged))
                 {
                     if (_platform.GetClipboardSequenceNumber() != expectedSequence)
@@ -130,8 +150,14 @@ internal sealed class SelectedTextCaptureService
                     }
                     else
                     {
-                        _platform.RestoreForegroundWindow(selectedApplicationWindow);
-                        if (!_platform.SendCopyShortcut())
+                        // Never steal focus or send input to the user's new window.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (_platform.GetForegroundWindowHandle() != selectedApplicationWindow)
+                        {
+                            automationAllowed = false;
+                            error = "The original application is no longer active.";
+                        }
+                        else if (!_platform.SendCopyShortcut())
                         {
                             error = "Windows could not send the copy command.";
                         }

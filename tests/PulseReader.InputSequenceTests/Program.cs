@@ -30,6 +30,16 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             await UpdatePackageCatalogChecks.RunAsync(args[1]);
             return;
         }
+        if (args is ["--reader-reliability-checks"])
+        {
+            WindowMonitoringChecks.CheckNumberedListBodyRecovery();
+            await ReadingAreaChecks.RunAsync();
+            await ContextualPronunciationChecks.RunAsync();
+            ConfigurationChecks.Run();
+            await SpeechServiceChecks.RunAsync();
+            await ClipboardCaptureChecks.RunAsync();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--update-qualification-payload-checks")
         {
             UpdateQualificationPayloadChecks.Run();
@@ -152,6 +162,18 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             PlaybackIslandChecks.Run();
             return;
         }
+        if (args is ["--t3-playback-check" or "--t3-return-check"
+            or "--codex-playback-check" or "--codex-return-check" or "--codex-dot-playback-check"
+            or "--codex-progress-check" or "--t3-progress-check", var targetWindow, var corpusFile])
+        {
+            await LivePlaybackChecks.CheckPlaybackAsync(new IntPtr(long.Parse(targetWindow)), corpusFile,
+                requireReturn: args[0] is "--t3-return-check" or "--codex-return-check",
+                inspect: args[0].StartsWith("--t3-", StringComparison.Ordinal)
+                    ? T3LiveCaptureChecks.Inspect : CodexLiveCaptureChecks.RunScope,
+                dot: args[0] == "--codex-dot-playback-check",
+                progress: args[0] is "--codex-progress-check" or "--t3-progress-check");
+            return;
+        }
         if (args.Length == 2 && args[0] == "--t3-scope-check")
         {
             T3LiveCaptureChecks.Inspect(new IntPtr(long.Parse(args[1])));
@@ -231,6 +253,11 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             DiscordMonitoringChecks.Run();
             return;
         }
+        if (args is ["--discord-playback-check", var discordTarget])
+        {
+            await DiscordMonitoringChecks.CheckPlaybackAsync(new IntPtr(long.Parse(discordTarget)));
+            return;
+        }
         if (args.Length == 2 && args[0] == "--discord-live-check")
         {
             await DiscordMonitoringChecks.LiveAsync(new IntPtr(long.Parse(args[1])));
@@ -239,6 +266,13 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         if (args.Length == 2 && args[0] == "--discord-structure-check")
         {
             DiscordMonitoringChecks.Inspect(new IntPtr(long.Parse(args[1])));
+            return;
+        }
+        if (args is ["--lmstudio-playback-check" or "--lmstudio-expanded-check", var lmTarget, var lmCorpus])
+        {
+            await LivePlaybackChecks.CheckPlaybackAsync(new IntPtr(long.Parse(lmTarget)), lmCorpus,
+                requireReturn: false, inspect: LmStudioMonitoringChecks.Inspect,
+                expandedThinking: args[0] == "--lmstudio-expanded-check");
             return;
         }
         if (args.Length == 3 && args[0] == "--lmstudio-thinking-probe")
@@ -280,6 +314,8 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
                 case "paragraph": LmStudioMonitoringChecks.CheckDirectParagraphAnswer(); break;
                 case "regeneration": LmStudioMonitoringChecks.CheckRegeneration(); break;
                 case "rapid": LmStudioMonitoringChecks.CheckRapidRegeneration(); break;
+                case "follow-up": await LmStudioMonitoringChecks.CheckFollowUpAsync(); break;
+                case "thinking": LmStudioMonitoringChecks.CheckThinkingBufferProgress(); break;
                 default: throw new ArgumentException("Unknown LM Studio policy check.");
             }
             return;
@@ -338,6 +374,7 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         {
             CachedCodexTranscriptChecks.Run();
             CodexCaptureScopeChecks.Run();
+            CodexDotChecks.Run();
             MonitoringDocumentEditabilityChecks.Run();
             DocumentMonitoringFallbackChecks.Run();
             return;
@@ -352,7 +389,7 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         }
         if (args is ["--t3-monitoring-checks"])
         {
-            T3MonitoringChecks.Run();
+            await T3MonitoringChecks.RunAsync();
             return;
         }
         if (args.Contains("--window-monitoring-checks", StringComparer.OrdinalIgnoreCase))
@@ -392,6 +429,12 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
         if (args.Contains("--ui-automation-manual-provider", StringComparer.OrdinalIgnoreCase))
         {
             await UiAutomationSmokeChecks.RunManualProviderAsync();
+            return;
+        }
+
+        if (args is ["--window-monitoring-passive-smoke"])
+        {
+            await WindowMonitoringSmokeChecks.RunAsync(checkFocusedEditor: false);
             return;
         }
 
@@ -571,6 +614,11 @@ Environment.ExitCode = await TestProcessBoundary.RunAsync(
             return;
         }
 
+        if (args is ["--kokoro-long-selection-check"])
+        {
+            await LongSelectionChecks.RunAsync();
+            return;
+        }
         if (args.Contains("--kokoro-smoke", StringComparer.OrdinalIgnoreCase))
         {
             await KokoroSynthesisChecks.RunAsync();

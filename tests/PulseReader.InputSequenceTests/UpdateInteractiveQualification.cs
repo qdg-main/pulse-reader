@@ -302,7 +302,7 @@ internal static class UpdateInteractiveQualification
                                 ((Button)terms.Controls.Find("AcceptDistributionTerms", true).Single()).PerformClick();
                             }
                         }
-                        if (!observedApplying && Field<UpdateMenuMode>(context, "_updateMenuMode") == UpdateMenuMode.Applying)
+                        if (!observedApplying && context.Updates.Mode == UpdateMenuMode.Applying)
                         {
                             observedApplying = true;
                             MenuCapture(menu, "applying");
@@ -342,7 +342,7 @@ internal static class UpdateInteractiveQualification
                 {
                     try
                     {
-                        var installed = Field<UpdateInstallation>(context, "_updateInstallation");
+                        var installed = context.Updates.Installation ?? throw new InvalidOperationException("Missing installation identity.");
                         Require(installed.Kind == request.Kind && installed.Variant == request.Variant, "Actual app updater discovered wrong package kind or flavour.");
                         if (relaunched)
                         {
@@ -357,8 +357,8 @@ internal static class UpdateInteractiveQualification
                             settings.Hide();
                             Command(TrayMenuCommand.Update);
                             await WaitOperation(context);
-                            Require(Field<UpdateMenuMode>(context, "_updateMenuMode") == UpdateMenuMode.Idle
-                                && Field<UpdateOffer?>(context, "_updateOffer") is null && handler.PackageRequests == 0, "Current-version manual Check incorrectly offers/downloads an update.");
+                            Require(context.Updates.Mode == UpdateMenuMode.Idle
+                                && context.Updates.Offer is null && handler.PackageRequests == 0, "Current-version manual Check incorrectly offers/downloads an update.");
                             MenuCapture(menu, "up-to-date");
                             Write(Path.Combine(Reports, "interactive-relaunch.json"), new { Passed = true, ProcessId = Environment.ProcessId,
                                 Version = installed.Version.ToString(), DllSha256 = HashFile(Path.Combine(request.ApplicationRoot, "PulseReader.dll")),
@@ -381,14 +381,14 @@ internal static class UpdateInteractiveQualification
                         Write(Path.Combine(Reports, "interactive-saved-config.json"), new { Hash = HashFile(new ConfigurationService().ConfigPath) });
                         settings.Hide();
                         MenuCapture(menu, "idle");
-                        Require(!Field<System.Windows.Forms.Timer>(context, "_updateCheckTimer").Enabled,
+                        Require(!context.Updates.TimerEnabled,
                             "The saved opt-out did not disable the actual production update timer.");
                         await Task.Delay(TimeSpan.FromMilliseconds(5500));
                         Require(handler.Requests.Count == 0, "Automatic check ran before manual Check after opt-out.");
                         Stage("idle", context, handler);
                         Command(TrayMenuCommand.Update);
                         await WaitOperation(context);
-                        Require(Field<UpdateMenuMode>(context, "_updateMenuMode") == UpdateMenuMode.Available && handler.PackageRequests == 0, "Manual Check did not expose a verified offer without downloading.");
+                        Require(context.Updates.Mode == UpdateMenuMode.Available && handler.PackageRequests == 0, "Manual Check did not expose a verified offer without downloading.");
                         Require(Field<bool>(Field<object>(context, "_trayIconAnimator"), "_updateAvailable"), "Actual tray animator did not enable its update badge.");
                         MenuCapture(menu, "available");
                         Stage("available", context, handler);
@@ -401,13 +401,13 @@ internal static class UpdateInteractiveQualification
                         Stage("declined", context, handler);
                         termsAction = "accept-cancel";
                         Command(TrayMenuCommand.Update);
-                        await UntilAsync(() => Field<UpdateMenuMode>(context, "_updateMenuMode") == UpdateMenuMode.Downloading
+                        await UntilAsync(() => context.Updates.Mode == UpdateMenuMode.Downloading
                             && LiveDownloadPercent(menu) is >= 1 and <= 5, TimeSpan.FromMinutes(1));
                         MenuCapture(menu, "downloading-before-cancel");
                         Stage("downloading-before-cancel", context, handler);
                         Command(TrayMenuCommand.Update);
                         await WaitOperation(context);
-                        Require(Field<UpdateMenuMode>(context, "_updateMenuMode") == UpdateMenuMode.Available
+                        Require(context.Updates.Mode == UpdateMenuMode.Available
                             && !Field<bool>(context, "_exiting"), "Cancelled download did not leave the actual old app running.");
                         Require(!Directory.EnumerateFiles(UpdateHandoff.OperationsRoot, "*.partial", SearchOption.AllDirectories).Any(), "Cancelled package left a partial download.");
                         VerifyUnchanged(request);
@@ -436,8 +436,8 @@ internal static class UpdateInteractiveQualification
         return completion.Task;
     }
 
-    private static void Stage(string name, object context, FixtureHandler handler) => Write(Path.Combine(Reports, "interactive-" + name + ".json"), new
-    { Passed = true, State = Field<UpdateMenuMode>(context, "_updateMenuMode").ToString(), ProcessId = Environment.ProcessId,
+    private static void Stage(string name, PulseReaderApplicationContext context, FixtureHandler handler) => Write(Path.Combine(Reports, "interactive-" + name + ".json"), new
+    { Passed = true, State = context.Updates.Mode.ToString(), ProcessId = Environment.ProcessId,
         handler.PackageRequests, handler.BytesDelivered, handler.PackageLength, Requests = handler.Requests.ToArray(),
         Receipt = new RegistryDistributionTermsReceiptStore().ReadAcceptedSha256(), Utc = DateTimeOffset.UtcNow });
 
@@ -459,10 +459,10 @@ internal static class UpdateInteractiveQualification
             "Guest model sentinel bytes changed.");
     }
 
-    private static async Task WaitOperation(object context)
+    private static async Task WaitOperation(PulseReaderApplicationContext context)
     {
-        await UntilAsync(() => Field<Task<bool>?>(context, "_updateTask") is { IsCompleted: true }, TimeSpan.FromMinutes(5));
-        await Field<Task<bool>>(context, "_updateTask");
+        await UntilAsync(() => context.Updates.Operation is { IsCompleted: true }, TimeSpan.FromMinutes(5));
+        await context.Updates.Operation!;
     }
     private static T Field<T>(object owner, string name) => (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner)!;
     private static string NormalizeRenderedLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');

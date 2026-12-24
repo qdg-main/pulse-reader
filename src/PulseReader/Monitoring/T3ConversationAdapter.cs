@@ -9,7 +9,8 @@ internal sealed class T3ConversationAdapter
     internal const string ImagePreviewName = "Expanded image preview";
     private const int AssistantHistoryLimit = 4096;
     private const int MinimumRebuiltReplyMatchLength = 200;
-    private readonly CodexConversationAdapter _conversation = new("t3-message");
+    private const int MinimumRebuiltTailLength = 24;
+    private readonly StreamingConversationAssembler _conversation = new("t3-message");
     private readonly HashSet<string> _recentAssistantRows = new(StringComparer.Ordinal);
     private readonly Queue<string> _assistantRowOrder = new();
     private readonly HashSet<string> _recentPromptHashes = new(StringComparer.Ordinal);
@@ -19,6 +20,8 @@ internal sealed class T3ConversationAdapter
     private string _promptHash = "";
     private string _rebuiltAnchor = "";
     private string _workingBody = "";
+    private string _workingTailKey = "";
+    private string _uncertainTail = "";
     private AssistantBoundary? _completedRow;
     private AssistantBoundary? _continuationBoundary;
     private int _generationRevision;
@@ -51,6 +54,8 @@ internal sealed class T3ConversationAdapter
         _promptHash = "";
         _rebuiltAnchor = "";
         _workingBody = "";
+        _workingTailKey = "";
+        _uncertainTail = "";
         _completedRow = null;
         _continuationBoundary = null;
         _generationRevision = 0;
@@ -88,12 +93,21 @@ internal sealed class T3ConversationAdapter
         var query = route.IndexOf('?');
         if (query >= 0) route = route[..query];
         var separator = route.IndexOf('/');
-        if (separator < 0
-            || !Guid.TryParseExact(route[..separator], "D", out var environment)
-            || !Guid.TryParseExact(route[(separator + 1)..], "D", out var thread))
+        if (separator < 0 || !Guid.TryParseExact(route[..separator], "D", out var environment))
             return "";
 
-        return $"{environment:D}/{thread:D}";
+        var id = route[(separator + 1)..];
+        if (Guid.TryParseExact(id, "D", out var thread))
+            return $"{environment:D}/{thread:D}";
+
+        // T3 creates a deterministic, URL-escaped ID for tool-launched threads.
+        // Accept only the observed namespace and digest, never arbitrary paths.
+        const string prefix = "mcp:launch:";
+        var launched = id.ToString().Replace("%3A", ":", StringComparison.OrdinalIgnoreCase);
+        if (launched.Length != prefix.Length + 64 || !launched.StartsWith(prefix, StringComparison.Ordinal)
+            || launched.AsSpan(prefix.Length).ContainsAnyExcept("0123456789abcdef"))
+            return "";
+        return $"{environment:D}/{launched}";
     }
 
     internal WindowTextSnapshot ReadFrame(CachedCodexTranscriptNode root, string viewKey,
@@ -114,6 +128,7 @@ internal sealed class T3ConversationAdapter
         var prompt = "";
         CachedCodexTranscriptNode? promptNode = null;
         var sawPreviousPrompt = false;
+        var previousReplyConfirmed = false;
         Visit(root);
         var sameRows = rows.Any(row => _assistantRows.Contains(row.Key));
         var previouslyGenerating = _conversation.IsResponseActive;
@@ -123,7 +138,37 @@ internal sealed class T3ConversationAdapter
         var anchor = _prompt;
         var rebuiltAnchor = _rebuiltAnchor;
         var assistantAnchored = _assistantAnchored;
-        if (prompt.Length > 0 && (!_assistantAnchored || !sameRows))
+        int? workingOverlap = null;
+        var trimmed = false;
+        if (continuing && prompt != _prompt && !sawPreviousPrompt && rows.Count > 0
+            && _workingBody.Length > 0)
+        {
+            // A missing user bubble removes the start boundary of this turn.
+            // Recover it from the live end of the previous capture, before
+            // treating an unfamiliar bubble above it as a new request.
+            var overlap = TrimToWorkingTail(rows, out trimmed);
+            if (overlap > 0 && (trimmed || prompt.Length == 0 || prompt == _rebuiltAnchor
+                || sameRows || overlap >= MinimumRebuiltReplyMatchLength))
+            {
+                workingOverlap = overlap;
+                if (prompt.Length > 0) rebuiltAnchor = prompt;
+                if (trimmed) capture?.Stage("capture-t3-trimmed-history");
+            }
+            else if (prompt.Length == 0 || prompt == _rebuiltAnchor)
+            {
+                if (generating)
+                {
+                    workingOverlap = 0;
+                    capture?.Stage("capture-t3-disjoint-working-rows");
+                }
+                else if (prompt.Length > 0 && !sameRows)
+                {
+                    // Only the displaced prompt and unrelated cards remain.
+                    return new([], ResponseCycleKey: _conversation.ResponseCycleKey, Context: new(view));
+                }
+            }
+        }
+        if (prompt.Length > 0 && workingOverlap is null && (!_assistantAnchored || !sameRows))
         {
             anchor = prompt;
             assistantAnchored = false;
@@ -138,7 +183,13 @@ internal sealed class T3ConversationAdapter
 
             // T3 recycles UIA elements at the live edge. Keep the identity of
             // a reply we already saw streaming, including its final frame.
-            if (continuing || (previousTurnSealed && _continuationPending))
+            if (previouslyGenerating is true && !previousTurnSealed && _prompt.Length > 0 && !continuing)
+            {
+                // We saw the prompt while busy, but it vanished before any
+                // assistant card could establish where live text begins.
+                workingOverlap = 0;
+            }
+            else if (continuing || (previousTurnSealed && _continuationPending))
             {
                 capture?.Stage("capture-t3-continue-virtualized-reply");
             }
@@ -255,10 +306,25 @@ internal sealed class T3ConversationAdapter
         {
             _rebuiltAnchor = rebuiltAnchor;
         }
+        if (anchor != _prompt || startsContinuation) _uncertainTail = "";
+        // The ordinary delta tracker already handles an intact prefix.
+        if (workingOverlap > 0 && workingOverlap == _workingBody.Length) workingOverlap = null;
         if (generating && blocks.FirstOrDefault(block => !block.IsFinalResponse) is { } working)
+        {
+            _workingTailKey = rows[^1].Key;
             _workingBody = working.Text;
+            if (workingOverlap == 0) _uncertainTail = string.Join('\n', rows[^1].Body);
+            else if (_uncertainTail.Length > 0 && !ContainsUncertainTail()) _uncertainTail = "";
+        }
         else if (!generating)
+        {
+            // A busy-to-idle transition alone must not turn the uncertain
+            // working baseline into a speakable final.
+            if (_uncertainTail.Length > 0 && rows.Count > 0 && ContainsUncertainTail())
+                workingOverlap = 0;
+            _uncertainTail = "";
             _workingBody = "";
+        }
         if (_promptHash.Length == 0) _promptHash = ReadPromptHash();
         if (_promptHash.Length > 0 && _recentPromptHashes.Add(_promptHash))
         {
@@ -272,12 +338,15 @@ internal sealed class T3ConversationAdapter
         while (_assistantRowOrder.Count > AssistantHistoryLimit)
             _recentAssistantRows.Remove(_assistantRowOrder.Dequeue());
         return new(blocks, ResponseCycleKey: _conversation.ResponseCycleKey, Context: new(view), T3PromptHash: _promptHash,
-            T3HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation);
+            HasNewPrompt: _confirmedPrompt && prompt == anchor, T3StartsContinuation: startsContinuation,
+            PreviousReplyConfirmed: previousReplyConfirmed, T3PromptVisible: promptNode is not null && prompt == anchor,
+            T3WorkingOverlap: workingOverlap, T3TrimmedHistory: trimmed);
 
         string ReadPromptHash()
         {
             if (promptNode is null || anchor != prompt) return "";
-            var text = string.Join('\n', promptNode.Children.SelectMany(ReadParagraphs));
+            var content = AgentPromptBody(promptNode) ?? promptNode.Children;
+            var text = string.Join('\n', content.SelectMany(ReadParagraphs));
             return text.Length == 0 ? "" : fingerprinter.CreateTextHash(text);
         }
 
@@ -299,6 +368,9 @@ internal sealed class T3ConversationAdapter
         }
 
         string RowHash(string[] paragraphs) => fingerprinter.CreateTextHash(string.Join('\n', paragraphs));
+
+        bool ContainsUncertainTail() =>
+            string.Join('\n', rows[^1].Body).StartsWith(_uncertainTail, StringComparison.Ordinal);
 
         bool MatchesWorkingReply()
         {
@@ -328,8 +400,15 @@ internal sealed class T3ConversationAdapter
         {
             if (IsChrome(node)) return;
             if (HasClass(node, "bg-message") && HasClass(node, "text-message-foreground")
-                && node.Children.Any(child => IsRoleHeading(child, "You")))
+                && IsPrompt(node))
             {
+                // With prompts queued back-to-back, T3 can remain busy across
+                // the boundary. Only retain already published speech when the
+                // preceding response is still present, unchanged, above the new
+                // prompt. Never pull additional text from the historical rows.
+                if (_workingBody.Length > 0 && prompt == _prompt && node.Key != _prompt && rows.Count > 0
+                    && _assistantRows.Contains(rows[^1].Key))
+                    previousReplyConfirmed = string.Join('\n', rows.SelectMany(row => row.Body)) == _workingBody;
                 sawPreviousPrompt |= node.Key == _prompt;
                 prompt = node.Key;
                 promptNode = node;
@@ -350,6 +429,49 @@ internal sealed class T3ConversationAdapter
         }
     }
 
+    private int TrimToWorkingTail(List<(string Key, string[] Body)> rows, out bool trimmed)
+    {
+        // Match whole paragraphs backwards from the last working paragraph.
+        // Earlier cards may have scrolled away, merged, or acquired new IDs.
+        // Never admit a newly exposed prefix, even on the same UIA element.
+        var tail = _workingBody.AsSpan(_workingBody.LastIndexOf('\n') + 1);
+        var best = 0;
+        var firstRow = 0;
+        var firstParagraph = 0;
+        for (var i = rows.Count - 1; i >= 0 && best < _workingBody.Length; i--)
+        {
+            for (var j = rows[i].Body.Length - 1; j >= 0; j--)
+            {
+                if (!rows[i].Body[j].AsSpan().StartsWith(tail, StringComparison.Ordinal)) continue;
+                var start = _workingBody.Length - tail.Length;
+                var row = i;
+                var paragraph = j;
+                while (start > 0 && (row > 0 || paragraph > 0))
+                {
+                    var priorRow = paragraph == 0 ? row - 1 : row;
+                    var priorParagraph = paragraph == 0 ? rows[priorRow].Body.Length - 1 : paragraph - 1;
+                    var prior = rows[priorRow].Body[priorParagraph];
+                    var offset = start - 1 - prior.Length;
+                    if (offset < 0 || (offset > 0 && _workingBody[offset - 1] != '\n')
+                        || !_workingBody.AsSpan(offset, prior.Length).SequenceEqual(prior)) break;
+                    row = priorRow;
+                    paragraph = priorParagraph;
+                    start = offset;
+                }
+                var length = _workingBody.Length - start;
+                if (length <= best || (length < MinimumRebuiltTailLength && rows[i].Key != _workingTailKey)) continue;
+                best = length;
+                firstRow = row;
+                firstParagraph = paragraph;
+                if (best == _workingBody.Length) break;
+            }
+        }
+        trimmed = firstRow > 0 || firstParagraph > 0;
+        if (firstRow > 0) rows.RemoveRange(0, firstRow);
+        if (firstParagraph > 0) rows[0] = (rows[0].Key, rows[0].Body[firstParagraph..]);
+        return best;
+    }
+
     internal WindowTextSnapshot ReadModal(string viewKey, int controlType, string name, string className)
         => controlType == UIA.UIA_ControlTypeIds.UIA_WindowControlTypeId && name == ImagePreviewName
             && WindowTextSnapshotReader.ContainsCssClassToken(className, "[--media-width:92vw]")
@@ -368,6 +490,22 @@ internal sealed class T3ConversationAdapter
     }
 
     private readonly record struct AssistantBoundary(string Key, string BodyHash);
+
+    private static bool IsPrompt(CachedCodexTranscriptNode node) =>
+        node.Children.Any(child => IsRoleHeading(child, "You")) || AgentPromptBody(node) is not null;
+
+    // In T3 Beta a message from another thread is a prompt card. Its hidden
+    // heading is the sender, repeated as the first child of a full-width button.
+    // Use only the body for identity. Never publish either prompt or sender.
+    private static IReadOnlyList<CachedCodexTranscriptNode>? AgentPromptBody(CachedCodexTranscriptNode node)
+    {
+        if (node.Children is not [var heading, var card, ..]
+            || string.IsNullOrWhiteSpace(heading.Text)
+            || card.Type != 50000 || !HasClass(card, "w-full") || !HasClass(card, "text-left")
+            || card.Children is not [var sender, _, ..] || sender.Type != 50020 || !IsRoleHeading(heading, sender.Text))
+            return null;
+        return card.Children.Skip(1).ToArray();
+    }
 
     private static bool IsRoleHeading(CachedCodexTranscriptNode node, string label)
         => node.Type == 50020 && node.Role == "heading" && node.Text == label && HasClass(node, "sr-only");
@@ -413,7 +551,7 @@ internal sealed class T3ConversationAdapter
 
 internal static partial class WindowTextSnapshotReader
 {
-    private static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
+    internal static WindowTextSnapshot? ReadScopedT3Snapshot(UIA.IUIAutomation automation,
         UIA.IUIAutomationElement source, WindowTextFingerprinter fingerprinter,
         T3ConversationAdapter adapter, MonitoringCaptureContext capture)
     {

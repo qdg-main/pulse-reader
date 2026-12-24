@@ -35,11 +35,11 @@ internal static class DocumentMonitoringFallbackChecks
             Change(() => editor!.Text = "Newly typed private content must also stay silent.");
             Assert(Read().Blocks.Count == 0, "Editable document fallback exposed later typing.");
             Change(() => editor!.ReadOnly = true);
-            Assert(Read().Blocks.Any(b => b.Text.Contains("Newly typed private content", StringComparison.Ordinal)),
-                "Guarding editable documents disabled legitimate read-only document fallback.");
+            Assert(Read() is { Blocks.Count: 0, Context.ViewKey: "" },
+                "A read-only document without a confirmed feed widened automatic capture.");
             Change(() => editor!.Visible = false);
             Assert(Read().Blocks.Count == 0, "A hidden document was included by fallback capture.");
-            Console.WriteLine("PASS: document fallback excludes editable/hidden content and preserves read-only documents.");
+            Console.WriteLine("PASS: unscoped editable, hidden and read-only documents all stay silent.");
         }
         finally
         {

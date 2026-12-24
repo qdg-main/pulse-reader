@@ -7,7 +7,7 @@ internal static class MonitorExitDiagnosticChecks
 {
     public static void Run()
     {
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
         var directory = Path.Combine(Path.GetTempPath(), $"pulse-reader-worker-diagnostics-{Guid.NewGuid():N}");
         var path = Path.Combine(directory, "worker.jsonl");
         const string secret = "selected-secret-content";
@@ -90,7 +90,7 @@ internal static class MonitorExitDiagnosticChecks
 #endif
     }
 
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
     private static void AssertException(JsonElement entry, Exception exception)
     {
         Assert(entry.GetProperty("type").GetString() == exception.GetType().FullName

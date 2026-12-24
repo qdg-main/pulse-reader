@@ -3,6 +3,7 @@ namespace PulseReader.Speech;
 internal interface ISpeechService : IDisposable
 {
     SpeechPlaybackState State { get; }
+    PlaybackOutcome LastOutcome => PlaybackOutcome.Unknown;
 
     bool IsSpeaking => State != SpeechPlaybackState.Idle;
 
@@ -18,6 +19,8 @@ internal interface ISpeechService : IDisposable
 
     void Stop();
 }
+
+internal enum PlaybackOutcome { Unknown, Completed, Stopped, Cancelled, Failed }
 
 internal enum SpeechPlaybackState
 {

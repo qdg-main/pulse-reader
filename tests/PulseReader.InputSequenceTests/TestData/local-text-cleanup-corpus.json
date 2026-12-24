@@ -30,7 +30,7 @@
       {
         "description": "URL parameter relationships",
         "terms": [
-          { "value": "example.com" },
+          { "value": "example dot com", "sourceValue": "example.com" },
           { "value": "voice equals heart", "sourceValue": "voice=heart" },
           { "value": "speed equals 1", "sourceValue": "speed=1" },
           { "value": "current instructions" }
@@ -368,7 +368,7 @@
           { "value": "Release candidate" },
           { "value": "current sentence" },
           { "value": "Fixed pauses around tables" },
-          { "value": "https colon example.com/docs", "sourceValue": "https://example.com/docs" },
+          { "value": "example dot com slash docs", "sourceValue": "https://example.com/docs" },
           { "value": "Backend", "sourceValue": "backend" },
           { "value": "kokoro" }
         ]

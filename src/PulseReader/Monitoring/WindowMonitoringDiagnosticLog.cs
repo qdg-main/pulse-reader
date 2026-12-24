@@ -30,7 +30,7 @@ internal sealed record WindowTextDiagnosticObservation(
 internal sealed class WindowMonitoringDiagnosticLog : IDisposable
 {
     internal const string PerformanceOnlyArgumentName = "--monitor-performance-only";
-#if DEBUG
+#if DEBUG || PULSE_READER_DIAGNOSTICS
     internal const string ArgumentName = "--monitor-diagnostics";
 
     private readonly Lock _writeLock = new();
@@ -38,6 +38,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
     private readonly BoundedDiagnosticWriter _writer;
     private readonly MonitoringPerformanceDiagnostics _performance;
     private readonly Dictionary<string, int> _pendingSignals = new(StringComparer.Ordinal);
+    private (string? View, string Cycle, bool PromptVisible, bool Paused, bool TrimmedHistory)? _lastSnapshot;
     private Dictionary<string, string> _previousObservationSignatures =
         new(StringComparer.Ordinal);
     private bool _disposed;
@@ -53,7 +54,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
             new
             {
                 kind = "header",
-                version = 3,
+                version = 4,
                 startedUtc = DateTimeOffset.UtcNow,
                 fileLimitBytes = BoundedDiagnosticWriter.DefaultMaximumBytes,
                 archives = 2,
@@ -210,6 +211,21 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
                 return;
             }
 
+            // Keep the all-day trace focused on transitions and speech. The
+            // performance sampler still counts every capture and signal.
+            if (!IncludeStructure)
+            {
+                var state = (snapshot.Context?.ViewKey, snapshot.ResponseCycleKey,
+                    snapshot.T3PromptVisible, snapshot.T3CapturePaused, snapshot.T3TrimmedHistory);
+                if (_lastSnapshot == state && !snapshot.IsDiscreteFeed && snapshot.Thinking is null
+                    && reason != "baseline" && changes.Count == 0
+                    && acceptedChanges is not { Count: > 0 } && !snapshot.T3StartsContinuation
+                    && !_pendingSignals.Keys.Any(key => key.StartsWith("t3-", StringComparison.Ordinal)
+                        || key.StartsWith("context-", StringComparison.Ordinal)
+                        || key.StartsWith("snapshot-read-failed", StringComparison.Ordinal))) return;
+                _lastSnapshot = state;
+            }
+
             var currentSignatures = new Dictionary<string, string>(StringComparer.Ordinal);
             var observations = new List<object>();
             for (var index = 0; index < snapshot.DiagnosticObservations.Count; index++)
@@ -302,6 +318,12 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
                     timestampUtc = DateTimeOffset.UtcNow,
                     reason,
                     responseCycleHash = Hash(snapshot.ResponseCycleKey),
+                    snapshot.T3PromptVisible,
+                    snapshot.T3CapturePaused,
+                    snapshot.T3StartsContinuation,
+                    snapshot.T3WorkingOverlap,
+                    snapshot.T3TrimmedHistory,
+                    snapshot.HasNewPrompt,
                     thinking = snapshot.Thinking is null ? null : new
                     {
                         turnKeyHash = Hash(snapshot.Thinking.TurnKey),
@@ -398,6 +420,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
 
     private object DescribeSpeechText(string value)
     {
+        if (!IncludeStructure) return new { fingerprint = Fingerprint(value) };
         var normalizedLines = value
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
@@ -452,6 +475,7 @@ internal sealed class WindowMonitoringDiagnosticLog : IDisposable
     private object Fingerprint(string value)
     {
         var normalized = Normalize(value);
+        if (!IncludeStructure) return new { hash = Hash(normalized), length = value.Length };
         var words = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return new
         {
