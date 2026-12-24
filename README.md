@@ -2,7 +2,9 @@
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=flat&logo=githubsponsors)](https://github.com/sponsors/Mark-A-Richardson) [![Latest release](https://img.shields.io/github/v/release/qdg-main/pulse-reader?label=Latest%20release&style=flat)](https://github.com/qdg-main/pulse-reader/releases/latest)
 
-Pulse Reader is a Windows tray utility that reads selected text aloud. Select text in an application, then press `Ctrl + Shift + Space` to start speaking. Press the same hotkey again to stop, or hold it briefly to follow new messages in a conversation.
+Pulse Reader is a Windows tray utility that reads text aloud on your computer. Select text and press **Ctrl + Shift + Space** to hear it. Press again to stop.
+
+**Follow a conversation hands-free.** Hold the same shortcut in T3 Code, Codex, LM Studio or Discord to latch onto the window. Pulse Reader skips the existing history and reads new replies while you work elsewhere. Hold the shortcut again in that window to detach. [See what each app supports](#supported-applications).
 
 **[Download for Windows](https://github.com/qdg-main/pulse-reader/releases/latest)**
 
@@ -83,7 +85,7 @@ Listen to new messages while you work in another window. Open a conversation at 
 
 ### Supported applications
 
-These integrations are available in the current source build. If you use a [published release](https://github.com/qdg-main/pulse-reader/releases/latest), its monitoring behaviour may differ.
+Pulse Reader 1.1.0 includes dedicated monitoring for these applications.
 
 | Application | What Pulse Reader follows |
 | --- | --- |

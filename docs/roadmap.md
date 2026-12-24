@@ -1,6 +1,6 @@
 # Project roadmap
 
-[Pulse Reader 1.0.0](https://github.com/qdg-main/pulse-reader/releases/tag/v1.0.0) is available for Windows. The current focus is testing selection capture, window monitoring and speech playback in everyday use.
+See the [latest Windows release](https://github.com/qdg-main/pulse-reader/releases/latest) and the [1.1.0 release notes](release-notes-1.1.0.md) for the supported applications and playback improvements.
 
 ## Completed foundation
 
@@ -26,8 +26,8 @@ portable packages separately from the local Release build. The
 [updater qualification record](updater-qualification-20261030.md) documents
 previous coverage and limitations.
 
-- [ ] Exercise the Release build in everyday use, including selection capture, playback navigation, window monitoring, and switching applications or conversations
-- [ ] Resolve repeatable issues found during testing, with regression tests and listening checks where needed
+- [x] Exercise the Release build in everyday use, including selection capture, window monitoring and switching applications
+- [x] Address reported playback delays and duplicate T3 Code speech with regression tests and everyday listening checks
 - [ ] Test the published Windows x64 build in a clean user profile, including first-run model download, interrupted-download recovery, and later offline use
 - [ ] Verify saved settings, hotkey registration, and enabling or disabling start-with-Windows from the intended release location
 - [x] Publish version 1.0.0 with installer and portable downloads

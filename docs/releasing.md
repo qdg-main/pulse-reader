@@ -1,8 +1,8 @@
 # Prepare a Pulse Reader release
 
 Use the public [Pulse Reader repository](https://github.com/qdg-main/pulse-reader)
-for development and releases. [Version 1.0.0](https://github.com/qdg-main/pulse-reader/releases/tag/v1.0.0)
-is published. The dated candidate reports below record the original qualification
+for development and releases. Check the [latest stable release](https://github.com/qdg-main/pulse-reader/releases/latest)
+before selecting the next version. The dated candidate reports below record the original qualification
 work. Repeat the relevant checks against the exact packages for each new release.
 
 ## Before publishing an update
@@ -714,7 +714,7 @@ establish live delivery.
 
 ## Publish only after approval
 
-Use the [original 1.0.0 draft](release-notes-1.0.0.md) as a reference for
+Use the [1.1.0 release notes](release-notes-1.1.0.md) as a reference for
 download choices, first-run setup and known limitations. Update the version,
 asset names and behaviour for the new release. The [troubleshooting guide](troubleshooting.md)
 covers capture, speech, monitoring, setup and retained update logs.
