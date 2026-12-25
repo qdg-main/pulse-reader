@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using UIA = Interop.UIAutomationClient;
 
 namespace PulseReader.Monitoring;
@@ -421,7 +422,8 @@ internal sealed class T3ConversationAdapter
                 && node.Children.FirstOrDefault() is { } heading && IsRoleHeading(heading, "T3 Code"))
             {
                 var body = node.Children.Skip(1).TakeWhile(child => !IsAssistantFooter(child))
-                    .SelectMany(ReadParagraphs).Where(text => text.Length > 0 && text != "(empty response)").ToArray();
+                    .SelectMany(ReadParagraphs).Select(RemoveBrowserMarkers)
+                    .Where(text => text.Length > 0 && text != "(empty response)").ToArray();
                 if (body.Length > 0) rows.Add((node.Key, body));
                 return;
             }
@@ -524,6 +526,17 @@ internal sealed class T3ConversationAdapter
 
     private static bool HasClass(CachedCodexTranscriptNode node, string token)
         => WindowTextSnapshotReader.ContainsCssClassToken(node.ClassName, token);
+
+    // Browser completion can arrive as ordinary assistant text, including
+    // a title still streaming. Strip only standalone lines, after inline
+    // fragments have joined and before they can influence reply identity.
+    private static readonly Regex BrowserMarker = new(
+        """^[ \t]*::browser-complete[ \t]*\{[ \t]*title[ \t]*=[ \t]*"(?:[^"\\\r\n]|\\[^\r\n])*(?:"[ \t]*\}?[ \t]*)?(?:\r?\n|\z)""",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static string RemoveBrowserMarkers(string text) =>
+        text.Contains("::browser-complete", StringComparison.Ordinal)
+            ? BrowserMarker.Replace(text, "").Trim() : text;
 
     private static IEnumerable<string> ReadParagraphs(CachedCodexTranscriptNode node)
     {
