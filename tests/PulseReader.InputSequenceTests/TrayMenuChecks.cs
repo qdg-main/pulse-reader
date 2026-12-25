@@ -152,6 +152,14 @@ internal static class TrayMenuChecks
 
     private static void CheckUpdateStates(TrayMenuForm form)
     {
+        var labels = form.Controls.OfType<Label>().ToArray();
+        var title = labels.Single(label => label.Text == "Pulse Reader");
+        var hotkey = labels.Single(label => label.Text == form.HotkeyTextForTest);
+        var runningVersion = typeof(TrayMenuForm).Assembly.GetName().Version!.ToString(3);
+        var version = labels.Single(label => label.AccessibleName == $"Version {runningVersion}");
+        Assert(version.Left >= title.Right && version.Bottom <= hotkey.Top
+            && form.ClientRectangle.Contains(version.Bounds),
+            "The running version overlapped the tray header or escaped the menu.");
         var rows = form.Controls.OfType<TrayMenuItemControl>().OrderBy(row => row.Top).ToArray();
         Assert(rows.Length == 4 && form.ClientSize == TrayMenuForm.MenuSize,
             "The update menu did not add exactly one compact row.");
@@ -177,6 +185,7 @@ internal static class TrayMenuChecks
         })
         {
             form.SetUpdateState(mode, "1.2.3", 42);
+            Assert(version.Text == $"v{runningVersion}", "An update state replaced the running version.");
             Assert(update.Text == text && update.AccessibleName == text && update.Enabled == enabled,
                 $"The update row presented the wrong state for {mode}.");
             var before = requests;

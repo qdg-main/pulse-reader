@@ -47,7 +47,7 @@ On first launch, setup downloads Kokoro with progress, cancellation, and retry. 
 
 Uninstall preserves models and settings by default. You can also remove downloaded dependencies, or remove all Pulse Reader files. A full all-users cleanup explicitly warns that it deletes other users' Pulse Reader settings. Logged-out users retain their Windows startup and terms-acceptance records. See [installation scope and cleanup](docs/configuration.md#installation-scope-and-cleanup) for storage and permissions.
 
-Pulse Reader starts in the Windows notification area. Double-click the tray icon, or right-click it and choose **Settings**.
+Pulse Reader starts in the Windows notification area. Right-click the tray icon to see the running version beside **Pulse Reader** or choose **Settings**. You can also double-click the icon to open Settings.
 
 Packaged copies check for stable GitHub updates once a day while running. Turn
 off **Check for updates automatically** in Settings to opt out. Use **Check for
@@ -85,14 +85,14 @@ Listen to new messages while you work in another window. Open a conversation at 
 
 ### Supported applications
 
-Pulse Reader 1.1.0 includes dedicated monitoring for these applications.
+Pulse Reader 1.1.1 includes dedicated monitoring for these applications.
 
 | Application | What Pulse Reader follows |
 | --- | --- |
 | T3 Code | Assistant updates and final replies in the active thread. Tool activity and file changes stay silent. |
 | Codex | Assistant progress and final replies, plus incoming messages in Dot. |
 | LM Studio | Model replies. Expand the thinking panel during generation to hear thinking as well. |
-| Discord | Display names and new messages in channels, threads, direct messages and voice-channel text chats. |
+| Discord (including Phoenix) | Display names and new messages. Phoenix support has been tested in server channels. The original desktop client also has coverage for threads, direct messages and voice-channel text chats. |
 
 **Other applications and websites** may work if Windows can identify a single conversation feed. This includes some embedded live chats. Compatibility outside the supported list is not guaranteed. If Pulse Reader cannot identify the conversation or confirm the order of new messages, it stays quiet or skips uncertain updates. You can still select text to read it manually.
 

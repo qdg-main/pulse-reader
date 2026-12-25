@@ -1,6 +1,6 @@
 # Project roadmap
 
-See the [latest Windows release](https://github.com/qdg-main/pulse-reader/releases/latest) and the [1.1.0 release notes](release-notes-1.1.0.md) for the supported applications and playback improvements.
+See the [latest Windows release](https://github.com/qdg-main/pulse-reader/releases/latest), [supported applications](../README.md#supported-applications) and [1.1.1 release notes](release-notes-1.1.1.md).
 
 ## Completed foundation
 

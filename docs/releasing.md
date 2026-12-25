@@ -714,9 +714,7 @@ establish live delivery.
 
 ## Publish only after approval
 
-Use the [1.1.0 release notes](release-notes-1.1.0.md) as a reference for
-download choices, first-run setup and known limitations. Update the version,
-asset names and behaviour for the new release. The [troubleshooting guide](troubleshooting.md)
+Use the [1.1.1 release notes](release-notes-1.1.1.md) as a reference. Keep patch notes brief, link to the README for installation, and identify the recommended download and any new limitations. Regenerate the [README screenshots](development.md#readme-screenshots) after changing the version in the tray menu. The [troubleshooting guide](troubleshooting.md)
 covers capture, speech, monitoring, setup and retained update logs.
 
 The updater's full suite, four built-asset catalog checks and Candidate 29
