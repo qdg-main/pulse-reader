@@ -4,7 +4,8 @@ using UIA = Interop.UIAutomationClient;
 namespace PulseReader.Monitoring;
 
 internal sealed record DiscordTextNode(int Type, string Id, string Role, string ClassName,
-    string Text, IReadOnlyList<DiscordTextNode> Children, bool Hidden = false, string DocumentUrl = "");
+    string Text, IReadOnlyList<DiscordTextNode> Children, bool Hidden = false, string DocumentUrl = "",
+    bool Phoenix = false);
 
 internal sealed class DiscordConversationAdapter
 {
@@ -24,23 +25,33 @@ internal sealed class DiscordConversationAdapter
     {
         var nodes = Descendants(frame).ToArray();
         if (nodes.Any(n => !n.Hidden && n.Role is "dialog" or "alertdialog")) return Unavailable();
-        var lists = nodes.Where(n => !n.Hidden && n.Type == 50008 && HasClass(n, "scrollerInner")).ToArray();
+        var candidates = frame.Phoenix ? frame.Children : nodes;
+        var lists = candidates.Where(n => !n.Hidden && n.Type == 50008
+            && (frame.Phoenix ? n.Role == "list" : HasClass(n, "scrollerInner"))).ToArray();
         if (lists.Length != 1) return Unavailable();
         var rows = new Dictionary<string, MessageRow?>(StringComparer.Ordinal);
         string? channel = null;
         foreach (var row in lists[0].Children)
         {
-            if (row.Type != 50007 || !TryMessageId(row.Id, out var owner, out var id)) continue;
+            if (row.Type != 50007) continue;
+            // Chromium identifies the list item. Phoenix identifies its
+            // direct article instead. Never search inside quoted messages.
+            var unique = TryUnique(row.Children, static n => n.Role == "article", out var article);
+            if (frame.Phoenix && !unique) return Unavailable();
+            var key = frame.Phoenix ? article?.Id ?? "" : row.Id;
+            if (!TryMessageId(key, out var owner, out var id)) continue;
             channel ??= owner;
             if (channel != owner) return Unavailable();
             // A redraw can briefly expose two versions of the same post.
             // Keep the ID but neither version's body or author.
-            if (!rows.TryAdd(row.Id, ParseRow(row, id))) rows[row.Id] = null;
+            var parsed = unique && article is not null ? ParseArticle(article, id, frame.Phoenix) : null;
+            if (!rows.TryAdd(key, parsed)) rows[key] = null;
         }
         // Empty lists have no message IDs yet. The document's actual route
         // supplies identity before the first arrival; sidebar labels do not.
         if (channel is null)
         {
+            if (frame.Phoenix) return Unavailable();
             var channels = nodes.Where(n => !n.Hidden && n.Type == 50030 && n.Id == "RootWebArea")
                 .Select(n => ChannelFromRoute(n.DocumentUrl)).Where(c => c.Length > 0)
                 .Distinct(StringComparer.Ordinal).ToArray();
@@ -84,11 +95,13 @@ internal sealed class DiscordConversationAdapter
         }
         // Only the observed message composer, never search, nickname editing,
         // or unrelated editable controls. Null means unavailable, [] means empty.
-        var composers = nodes.Where(n => !n.Hidden && n.Type == 50004 && n.Role == "textbox" && HasClass(n, "slateTextArea")).ToArray();
+        var composers = candidates.Where(n => !n.Hidden && n.Type == 50004 && n.Role == "textbox"
+            && (frame.Phoenix ? n.Id == "chat-composer" : HasClass(n, "slateTextArea"))).ToArray();
         IReadOnlyList<WindowTextFingerprint>? drafts = null;
         if (composers.Length == 1 && fingerprinter is not null)
         {
-            var draft = fingerprinter.Create(string.Concat(composers[0].Children.Select(ReadBody)));
+            var draft = fingerprinter.Create(frame.Phoenix ? composers[0].Text
+                : string.Concat(composers[0].Children.Select(ReadBody)));
             drafts = draft.WordCount > 0 ? [draft] : [];
         }
         return new(blocks, EditableFingerprints: drafts, Context: new("discord:" + channel), IsDiscreteFeed: true);
@@ -117,16 +130,26 @@ internal sealed class DiscordConversationAdapter
 
     private sealed record MessageRow(string Author, string Label, bool Continuation, DiscordTextNode? Body);
 
-    private static MessageRow? ParseRow(DiscordTextNode row, ulong id)
+    private static MessageRow? ParseArticle(DiscordTextNode article, ulong id, bool phoenix)
     {
-        if (!TryUnique(row.Children, static n => n.Role == "article", out var article) || article is null)
-            return null;
         // Only the current post's direct body qualifies. Quoted originals have
         // their own content IDs inside a separate reply preview.
         var contentId = "message-content-" + id;
+        if (!TryUnique(article.Children, n => n.Id == contentId, out var body)) return null;
+        if (phoenix)
+        {
+            // Badge buttons follow the name. Reply previews and reactions
+            // can contain their own buttons outside this heading.
+            if (!TryUnique(article.Children, n => n.Role == "heading", out var heading)) return null;
+            var label = AuthorLabel(article.Text);
+            if (heading is null) return new("", label, false, body);
+            if (heading.Children.FirstOrDefault() is not { Type: 50000, Children: [{ Type: 50020 } text] } button
+                || string.IsNullOrWhiteSpace(button.Text) || text.Text != button.Text
+                || !heading.Text.StartsWith(button.Text, StringComparison.Ordinal)) return null;
+            return new(button.Text.Trim(), label, false, body);
+        }
         var usernameId = "message-username-" + id;
-        if (!TryUnique(article.Children, n => n.Id == contentId, out var body)
-            || !TryUnique(Descendants(article), n => n.Id == usernameId, out var header)) return null;
+        if (!TryUnique(Descendants(article), n => n.Id == usernameId, out var header)) return null;
         var author = "";
         if (header is not null)
         {
@@ -212,7 +235,12 @@ internal sealed class DiscordConversationAdapter
         {
             Read(capture.Read("capture-discord-list", () => scope.Body.BuildUpdatedCache(request)), 0, false)
         };
-        if (scope.Composer is { } editor)
+        if (scope.Phoenix && scope.Composer is { } phoenixEditor)
+        {
+            if (ReadPhoenixDraft(phoenixEditor, capture) is { } draft)
+                children.Add(new(50004, "chat-composer", "textbox", "", draft, []));
+        }
+        else if (scope.Composer is { } editor)
             children.Add(Read(capture.Read("capture-discord-composer", () => editor.BuildUpdatedCache(request)), 0, false));
         if (scope.Document is { } document && !children[0].Children.Any(row => TryMessageId(row.Id, out _, out _)))
         {
@@ -220,7 +248,7 @@ internal sealed class DiscordConversationAdapter
                 () => document.GetCurrentPropertyValue(UIA.UIA_PropertyIds.UIA_ValueValuePropertyId)) as string;
             children.Add(new(50030, "RootWebArea", "", "", "", [], DocumentUrl: url ?? ""));
         }
-        return new(0, "", "", "", "", children);
+        return new(0, "", "", "", "", children, Phoenix: scope.Phoenix);
 
         DiscordTextNode Read(UIA.IUIAutomationElement element, int depth, bool inConversation)
         {
@@ -250,6 +278,17 @@ internal sealed class DiscordConversationAdapter
             return new(type, id, role, classes, text, children,
                 element.CachedIsOffscreen != 0 || password);
         }
+    }
+
+    internal static string? ReadPhoenixDraft(UIA.IUIAutomationElement editor, MonitoringCaptureContext capture)
+    {
+        // The edit's name is a placeholder, not the draft. A missing value
+        // is distinct from an empty value following submission.
+        if (editor.CurrentControlType != 50004 || editor.CurrentAutomationId != "chat-composer"
+            || editor.CurrentIsPassword != 0 || editor.CurrentIsOffscreen != 0) return null;
+        var value = capture.Read("capture-discord-draft",
+            () => editor.GetCurrentPropertyValue(UIA.UIA_PropertyIds.UIA_ValueValuePropertyId));
+        return value is string { Length: < 16384 } draft ? draft : null;
     }
 
     internal static IEnumerable<DiscordTextNode> Descendants(DiscordTextNode node)

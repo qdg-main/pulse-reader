@@ -285,9 +285,11 @@ internal static partial class WindowTextSnapshotReader
 
             if (withinSource && editable is not null && editable.CurrentIsPassword == 0)
             {
-                if (discordComposerOnly && !(editable.CurrentClassName ?? "").Split(' ')
+                var phoenix = discordComposerOnly && editable.CurrentFrameworkId == "AccessKit";
+                if (discordComposerOnly && !phoenix && !(editable.CurrentClassName ?? "").Split(' ')
                     .Any(c => c.StartsWith("slateTextArea_", StringComparison.Ordinal))) return null;
-                var focusedText = TryReadEditableText(automation, editable);
+                var focusedText = phoenix ? DiscordConversationAdapter.ReadPhoenixDraft(editable, capture)
+                    : TryReadEditableText(automation, editable);
                 if (focusedText?.Length >= 16384) return null;
                 if (discordComposerOnly)
                 {

@@ -8,6 +8,7 @@ internal static class DiscordMonitoringChecks
     public static void Run()
     {
         CheckReviewRegressions();
+        CheckPhoenixConversation();
         CheckConversationSurfaces();
         CheckAmbiguousRedraw();
         CheckAttributedFormatting();
@@ -403,6 +404,72 @@ internal static class DiscordMonitoringChecks
 
     // Passive, local test. Compare the live worker with a second read of the
     // same channel. Never write names, message text, drafts or IDs to disk.
+    private static void CheckPhoenixConversation()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var id = Snowflake(now.AddSeconds(1));
+        using var fingerprints = new WindowTextFingerprinter();
+        var memory = new DiscordAuthorMemory();
+        DiscordTextNode Article(ulong key, string body, string author = "Alice", bool grouped = false)
+        {
+            var children = new List<DiscordTextNode>
+            {
+                Node(type: 50000, text: "Reply preview", children: [
+                    Node(id: "message-content-12", children: [Text("Quoted history.")])])
+            };
+            if (!grouped)
+                children.Add(Node(type: 50020, role: "heading", text: author + " Badge", children: [
+                    Node(type: 50000, text: author, children: [Text(author)]),
+                    Node(type: 50000, text: "Server badge"), Text("10:15")]));
+            children.Add(Node(id: "message-content-" + key, role: "paragraph", text: body, children: [
+                Text(body), Node(type: 50020, role: "time", children: [Text("Edited yesterday")])]));
+            children.Add(Node(children: [Text("Reactions")]));
+            return Node(id: $"chat-messages-42-{key}", role: "article",
+                text: author + " Badge , " + body + " , timestamp", children: children.ToArray());
+        }
+        DiscordTextNode FrameFor(string draft, params DiscordTextNode[] articles) =>
+            Node(children: [
+                Node(type: 50008, role: "list", children: articles.Select(a =>
+                    Node(type: 50007, role: "listitem", children: [a])).ToArray()),
+                Node(type: 50004, id: "chat-composer", role: "textbox", text: draft),
+                Node(type: 50004, role: "searchbox", text: "Unrelated query")
+            ]) with { Phoenix = true };
+        WindowTextSnapshot Read(DiscordTextNode frame) =>
+            DiscordConversationAdapter.ReadFrame(frame, memory, fingerprints);
+
+        var old = Article(Snowflake(now.AddMinutes(-2)), "History.");
+        var first = FrameFor("My draft.", old);
+        var baseline = Read(first);
+        Assert(baseline.Context?.ViewKey == "discord:42" && baseline.Blocks.Single().Text == "Alice. History.",
+            "Phoenix did not isolate the author and direct message body.");
+        var tracker = new DiscordMessageTracker();
+        tracker.EstablishBaseline(baseline, now);
+        var next = FrameFor("", old, Article(id, "New post.", grouped: true), Article(id + 1, "My draft.", "Bob"));
+        tracker.Observe(Read(next), now.AddSeconds(1));
+        Assert(tracker.TakeReady(now.AddSeconds(2)).Select(r => r.DisplayText).SequenceEqual(["Alice. New post."])
+            && tracker.SuppressedEchoCount == 1, "Phoenix lost grouped speech or repeated history or a submitted draft.");
+        var other = Article(id, "Other channel.") with { Id = $"chat-messages-43-{id}" };
+        Assert(Read(FrameFor("", old, other)).Context?.ViewKey == ""
+            && Read(first with { Children = [.. first.Children, first.Children[0]] }).Context?.ViewKey == ""
+            && Read(FrameFor("")).Context?.ViewKey == "", "Phoenix accepted an ambiguous or unidentified channel.");
+        Assert(Read(FrameFor("", other)).Context?.ViewKey == "discord:43"
+            && Read(FrameFor("", Article(id, "Orphan.", grouped: true))).Blocks.Single().Text == "",
+            "Phoenix leaked an earlier channel's author into a new conversation.");
+        var duplicate = old with { Children = [.. old.Children, old.Children.Single(n => n.Role == "paragraph")] };
+        Assert(Read(FrameFor("", duplicate)).Blocks.Single().Text == ""
+            && Read(first with { Phoenix = false }).Context?.ViewKey == "",
+            "Phoenix accepted an ambiguous body or broadened legacy Discord detection.");
+        var nestedList = Node(type: 50008, role: "list", children: [Text("Item one.")]);
+        var formatted = old with { Children = old.Children.Select(n => n.Role == "paragraph"
+            ? n with { Children = [nestedList] } : n).ToArray() };
+        Assert(Read(FrameFor("", formatted)).Blocks.Single().Text == "Alice. Item one.",
+            "A list inside a Phoenix message displaced the conversation.");
+        var badHeader = old with { Children = old.Children.Select(n => n.Role == "heading"
+            ? n with { Children = n.Children.Skip(1).ToArray() } : n).ToArray() };
+        Assert(Read(FrameFor("", badHeader)).Blocks.Single().Text == "",
+            "A badge or stale author was substituted for an unrecognised Phoenix heading.");
+    }
+
     internal static async Task CheckPlaybackAsync(IntPtr window)
     {
         var automation = new UIA.CUIAutomation8();
@@ -489,6 +556,16 @@ internal static class DiscordMonitoringChecks
         Console.WriteLine($"New rows observed={seen.Count - baselineCount}, reference units={expected.Count}, published={count}, completed={completed}.");
         Console.WriteLine($"New rows changed during sample={revised.Count}, disappeared={removed.Count}.");
         Assert(count > 0, "No new speech units arrived during the sample.");
+        if (!published.SequenceEqual(expected.Take(8)))
+        {
+            // A polled reference can miss a short-lived post or see a deletion
+            // before the real worker. Report only positions, never live text.
+            var unmatched = published.ToList();
+            foreach (var unit in expected.Take(8)) unmatched.Remove(unit);
+            var fromRemoved = unmatched.Count(unit => removed.Any(key => arrivals[key] == unit));
+            Console.WriteLine($"Unmatched units={unmatched.Count}, matching disappeared posts={fromRemoved}, "
+                + $"repeated units={count - published.Distinct().Count()}.");
+        }
         Assert(published.SequenceEqual(expected.Take(8)),
             "Live publication differed from the independent channel sample.");
         Assert(started.SequenceEqual(published) && completed == count && !queue.State.IsSpeaking
@@ -520,8 +597,8 @@ internal static class DiscordMonitoringChecks
                 hashes.Add(fingerprinter.Create(text.DisplayText).Hash);
             }
         }
-        Console.WriteLine($"PASS: live Discord scope stable; baseline={initial.Blocks.Count}; new posts={count}; distinct text fingerprints={hashes.Count}. No messages sent or text logged.");
         Assert(count > 0, "No new message arrived during this sample; live arrival behavior remains unverified.");
+        Console.WriteLine($"PASS: live Discord scope stable; baseline={initial.Blocks.Count}; new posts={count}; distinct text fingerprints={hashes.Count}. No messages sent or text logged.");
     }
 
     public static void CheckLiveComposer(IntPtr window)
@@ -616,6 +693,28 @@ internal static class DiscordMonitoringChecks
         var tree = new DiscordConversationAdapter().Capture(automation, automation.ElementFromHandle(window))
             ?? throw new InvalidOperationException("The selected window is not Discord.");
         var nodes = DiscordConversationAdapter.Descendants(tree).ToArray();
+        if (tree.Phoenix)
+        {
+            // Independently compare simple posts with the accessible paragraph
+            // and author labels. Never log message text, names or raw IDs.
+            var snapshot = DiscordConversationAdapter.ReadFrame(tree);
+            var checkedPosts = 0;
+            foreach (var article in nodes.Where(n => n.Role == "article"))
+            {
+                if (!DiscordConversationAdapter.TryMessageId(article.Id, out _, out var id)) continue;
+                var body = article.Children.SingleOrDefault(n => n.Id == "message-content-" + id);
+                var name = article.Children.SingleOrDefault(n => n.Role == "heading")?.Children.FirstOrDefault();
+                if (body?.Children is not [{ Type: 50020, Children.Count: 0 }]
+                    || string.IsNullOrWhiteSpace(body.Text) || name?.Type != 50000) continue;
+                var expected = name.Text.Trim().TrimEnd('.', '!', '?') + ". " + body.Text.Trim();
+                Assert(snapshot.Blocks.SingleOrDefault(b => b.Key == article.Id)?.Text == expected,
+                    "A simple Phoenix post differed from the visible author and paragraph.");
+                checkedPosts++;
+            }
+            Assert(checkedPosts > 0, "No simple Phoenix posts available to verify.");
+            Console.WriteLine($"PASS: {checkedPosts} Phoenix author/body pairs verified across {snapshot.Blocks.Count} rows.");
+            return;
+        }
         foreach (var document in nodes.Where(n => n.DocumentUrl.Length > 0))
         {
             var route = Uri.TryCreate(document.DocumentUrl, UriKind.Absolute, out var url) ? url.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : [];
