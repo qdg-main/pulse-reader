@@ -21,6 +21,20 @@ internal static class ContextualPronunciationSmokeChecks
         }
 
         service.SetEnabled(true);
+        const string permissions = "I also have read and write permissions, so I can search, read, create, edit and organise your pages directly from here.";
+        foreach (var (source, expected) in new[]
+        {
+            (permissions, permissions.Replace("read", "[read](/ɹˈid/)", StringComparison.Ordinal)),
+            ("I have already read the report.", "I have already [read](/ɹˈɛd/) the report."),
+            ("I read the story yesterday.", "I [read](/ɹˈɛd/) the story yesterday."),
+            ("I read it yesterday and can read it again.", "I [read](/ɹˈɛd/) it yesterday and can [read](/ɹˈid/) it again."),
+            ("Read the file before you close it.", "[Read](/ɹˈid/) the file before you close it.")
+        })
+        {
+            var result = await service.ApplyAsync(Prepare(source), CancellationToken.None);
+            Assert(result.BuildSpokenText() == expected, "Unexpected pronunciation: " + result.BuildSpokenText());
+        }
+        Console.WriteLine("PASS: read permissions, action lists, imperatives, past tense and mixed occurrences.");
         const string changedText =
             "Sharpen both axes before splitting the logs. "
             + "Reduce the bass slightly, then listen to the speakers again. "

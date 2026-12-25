@@ -11,6 +11,9 @@ For package test results and coverage limits, see the
 
 ## Check for a newer version
 
+From version 1.1.1, right-click the tray icon to see the running version beside
+**Pulse Reader**. The version on the **Update to** action is the available update.
+
 Packaged copies check GitHub for a newer stable release while Pulse Reader is
 running. `Check for updates automatically` is enabled by default in Settings.
 Turn it off to stop background checks; manual checking remains available.
@@ -108,7 +111,7 @@ Installed updates also write `install.log`. Keep these logs when reporting a
 failure. If the helper cannot confirm a coherent installation, it withholds
 relaunch and records the need to repair using the official package.
 
-Version 1.0.0 retains operation folders, including the package and helper copy.
+Pulse Reader retains operation folders, including the package and helper copy.
 After a confirmed successful update and after all helpers have exited, you can
 remove that completed operation's folder to reclaim disk space. Keep failed or
 interrupted operations and their recovery files until the problem is resolved.

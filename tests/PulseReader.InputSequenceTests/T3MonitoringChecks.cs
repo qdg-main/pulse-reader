@@ -1,4 +1,5 @@
 using PulseReader.Monitoring;
+using PulseReader.Speech;
 
 internal static class T3MonitoringChecks
 {
@@ -77,6 +78,7 @@ internal static class T3MonitoringChecks
         CheckHistoricalOpeningOnWorkingRedraw();
         CheckBulkReplayAcrossResponseCycles();
         CheckPartialHistoryDuringProgress();
+        CheckBrowserCompletionMarkers();
         CheckUnseenHistoryDuringProgress();
         CheckDisjointWorkingRedraw();
         CheckOneWordOnWorkingRedraw();
@@ -789,6 +791,46 @@ internal static class T3MonitoringChecks
         recap.Feed(true, User("quote", "Repeat the middle section."), remounted);
         if (!recap.Spoken.SequenceEqual(history.Concat(excerpt)))
             throw new InvalidOperationException("A confirmed T3 prompt could not quote an earlier passage.");
+    }
+
+    private static void CheckBrowserCompletionMarkers()
+    {
+        const string marker = "::browser-complete{title=\"Deployed the updated site\"}";
+        const string first = "The deployment has started.";
+        const string second = "The build is ready to test.";
+        const string final = "The checks finished successfully.";
+        var prompt = User("question", "Please check the deployment.");
+        var progress = Assistant("progress", Text(first));
+        var completion = Assistant("browser", Text(marker));
+        var next = Assistant("next", Text(second));
+        var answer = Assistant("answer", Text(final));
+        using var fixture = new T3PlaybackFixture();
+        fixture.Attach(false, prompt);
+        fixture.Feed(true, prompt, progress);
+        fixture.Feed(true, prompt, progress, Assistant("browser", Text("::browser-complete{title=\"Checked v1.2. Done.")));
+        fixture.Feed(true, prompt, progress, completion, next);
+        fixture.Feed(true, prompt, progress, next);
+        fixture.Feed(false, prompt, progress, completion, next, answer);
+        fixture.Feed(false, prompt, progress, completion, next, answer);
+        if (!fixture.Spoken.SequenceEqual([first, second, final]))
+            throw new InvalidOperationException("Browser metadata changed T3 playback: " + string.Join(" | ", fixture.Spoken));
+
+        using var fingerprints = new WindowTextFingerprinter();
+        WindowTextSnapshot Read(params CachedCodexTranscriptNode[] body) =>
+            new T3ConversationAdapter().ReadFrame(Root("browser", prompt, Assistant("result", body)),
+                "browser", true, false, fingerprints);
+        if (Read(Text(marker)).Blocks.Count != 0
+            || Read(Text("::browser-complete{title=\"Checked \\\"Home\\\" page\"}\n" + marker)).Blocks.Count != 0
+            || Read(Node("", "", "group", 50026, [Text("::browser-complete"), Text("{title=\"Finished\"}")])).Blocks.Count != 0)
+            throw new InvalidOperationException("A browser marker became a T3 final answer.");
+        var mixed = Read(Text(first + "\r\n  " + marker + "\r\n" + second));
+        if (mixed.Blocks.Single().Text.ReplaceLineEndings("\n") != first + "\n" + second)
+            throw new InvalidOperationException("A browser marker displaced surrounding prose.");
+        var example = "The syntax " + marker + " is used by the browser.";
+        if (Read(Text(example)).Blocks.Single().Text != example)
+            throw new InvalidOperationException("An explanation of browser syntax was removed.");
+        if (!new SpeechRequest(marker).Prepare().BuildSpokenText().Contains("Deployed the updated site", StringComparison.Ordinal))
+            throw new InvalidOperationException("A manual selection lost its browser title.");
     }
 
     private static void CheckUnseenHistoryDuringProgress()

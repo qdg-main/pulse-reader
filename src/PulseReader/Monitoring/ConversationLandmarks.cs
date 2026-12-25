@@ -5,7 +5,7 @@ namespace PulseReader.Monitoring;
 // Discovery collects identifiers and roles only. Fetch text later, exclusively
 // under the one confirmed conversation and (for echo suppression) its composer.
 internal sealed record ConversationLandmarks(UIA.IUIAutomationElement Body,
-    UIA.IUIAutomationElement? Composer, UIA.IUIAutomationElement? Document)
+    UIA.IUIAutomationElement? Composer, UIA.IUIAutomationElement? Document, bool Phoenix = false)
 {
     internal static ConversationLandmarks? Find(UIA.IUIAutomation automation, UIA.IUIAutomationElement source,
         bool discord, MonitoringCaptureContext capture)
@@ -18,7 +18,10 @@ internal sealed record ConversationLandmarks(UIA.IUIAutomationElement Body,
             property, text, UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring);
         const int classes = UIA.UIA_PropertyIds.UIA_ClassNamePropertyId;
         const int properties = UIA.UIA_PropertyIds.UIA_AriaPropertiesPropertyId;
-        var markers = discord
+        var phoenix = discord && capture.Read("capture-discord-framework", () => source.CurrentFrameworkId) == "AccessKit";
+        var markers = phoenix
+            ? automation.CreateOrCondition(Role("document"), Id("chat-composer"))
+            : discord
             ? automation.CreateOrCondition(Contains(classes, "scrollerInner"),
                 automation.CreateOrCondition(Contains(classes, "slateTextArea"), Id("RootWebArea")))
             : Id("chat-terminal-scroll-container");
@@ -45,12 +48,13 @@ internal sealed record ConversationLandmarks(UIA.IUIAutomationElement Body,
                 || (item.CachedAriaProperties ?? "").Contains("modal=true", StringComparison.OrdinalIgnoreCase)) return null;
             var tokens = (item.CachedClassName ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
             bool Has(string name) => tokens.Any(t => t == name || t.StartsWith(name + "_", StringComparison.Ordinal));
-            if (discord && item.CachedControlType == 50004 && role == "textbox" && Has("slateTextArea"))
+            if (discord && item.CachedControlType == 50004 && role == "textbox"
+                && (phoenix ? item.CachedAutomationId == "chat-composer" : Has("slateTextArea")))
             {
                 if (composer is not null) return null;
                 composer = item;
             }
-            else if (discord && item.CachedControlType == 50030 && item.CachedAutomationId == "RootWebArea")
+            else if (discord && item.CachedControlType == 50030 && (phoenix || item.CachedAutomationId == "RootWebArea"))
             {
                 if (document is not null) return null;
                 document = item;
@@ -62,6 +66,32 @@ internal sealed record ConversationLandmarks(UIA.IUIAutomationElement Body,
                 body = item;
             }
         }
-        return body is null ? null : new(body, composer, document);
+        if (!phoenix) return body is null ? null : new(body, composer, document);
+
+        // Phoenix has separate channel, message and member lists. Only the
+        // central document can own the timeline, irrespective of UI language.
+        if (document is null) return null;
+        var walker = automation.RawViewWalker;
+        var main = capture.Read("capture-discord-main", () => walker.GetParentElement(document));
+        if (main is null || capture.Read("capture-discord-main-role", () => main.CurrentAriaRole) != "main") return null;
+        if (composer is not null)
+        {
+            var parent = capture.Read("capture-discord-editor-parent", () => walker.GetParentElement(composer));
+            if (parent is null || automation.CompareElements(main, parent) == 0) return null;
+        }
+
+        // Look only through the document's layout wrapper. A formatted post
+        // can itself contain lists, which must never compete with the feed.
+        var list = OnlyVisibleChild(document);
+        if (list?.CachedControlType == 50026 && list.CachedAriaRole == "group") list = OnlyVisibleChild(list);
+        return list?.CachedControlType == 50008 && list.CachedAriaRole == "list"
+            ? new(list, composer, null, Phoenix: true) : null;
+
+        UIA.IUIAutomationElement? OnlyVisibleChild(UIA.IUIAutomationElement parent)
+        {
+            var children = capture.Read("capture-discord-list-child", () => parent.FindAllBuildCache(
+                UIA.TreeScope.TreeScope_Children, visible, request));
+            return children.Length == 1 ? children.GetElement(0) : null;
+        }
     }
 }

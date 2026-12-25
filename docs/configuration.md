@@ -161,7 +161,7 @@ Kokoro and Windows settings are saved independently. Both voices use the same ba
 
 ## Optional contextual pronunciation
 
-Pulse Reader can use a local Qwen3 4B classifier for five approved ambiguous words: `axes`, `bass`, `lead`, `wind`, and `live`. The model selects one closed meaning label for each occurrence. Pulse Reader then applies a fixed, listening-approved Kokoro phoneme. The model cannot rewrite the selected text.
+Pulse Reader can use a local Qwen3 4B classifier for six ambiguous words, `axes`, `bass`, `lead`, `wind`, `live` and `read`. It chooses from a fixed set of meanings for each occurrence. For example, in “I read it yesterday and can read it again”, the first `read` rhymes with “red” and the second with “reed”. Pulse Reader supplies the corresponding Kokoro pronunciation. The model cannot rewrite the text.
 
 Enable `Use local model for ambiguous words` in Settings to download and verify the pinned CPU runtime and model. Setup shows progress and lets you cancel or retry. The setting is saved only after setup succeeds; no application restart is needed. The download happens only when you enable this option.
 
@@ -236,7 +236,9 @@ In T3 Code, attach with one chat visible and stay near the bottom of its timelin
 
 While a completed T3 reply is playing, you can scroll back or open an image preview in the same thread. Queued speech continues while capture pauses. Return to the newest messages to follow new replies. Text that appeared during the pause may be skipped. Asking a follow-up in the same thread keeps the unread sentences of the previous answer in the queue.
 
-In Discord, Pulse Reader reads each new message's display name and body, excluding timestamps, badges, reactions, and reply previews. Changing channels establishes a fresh baseline without reading the existing history. Channels, threads, DMs, and voice-channel text panels have passed listening tests. Own-message suppression uses recently observed composer text, so a message typed and sent between captures can still be read back.
+In Discord, Pulse Reader reads the display name and body of new messages. It skips timestamps, badges, reactions and reply previews. Changing channels starts a fresh baseline without reading the existing history. Pulse Reader uses recently observed drafts to recognise your outgoing messages, so it can still read back a message typed and sent between captures.
+
+Pulse Reader detects **Discord Phoenix** automatically. Open a channel that already contains messages and scroll to the newest post before attaching. Phoenix needs a message ID to identify the channel. If you attach to an empty channel, the first post can become part of the silent baseline. Live Phoenix testing covered a server text channel. Threads, DMs and voice-channel text panels have been tested on the original Discord client.
 
 Monitoring depends on the text the application exposes through accessibility. A layout change or content that is not exposed can cause missed updates. These app-specific checks do not guarantee capture in every application or version.
 

@@ -300,6 +300,18 @@ internal sealed class TrayMenuForm : Form
         };
         Controls.Add(titleLabel);
 
+        var version = typeof(TrayMenuForm).Assembly.GetName().Version!.ToString(3);
+        Controls.Add(new Label
+        {
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = PulseReaderTheme.MutedText,
+            Location = new Point(titleLabel.Right + 3, titleLabel.Top + 5),
+            Text = $"v{version}",
+            AccessibleName = $"Version {version}"
+        });
+
         _hotkeyLabel.AutoSize = false;
         _hotkeyLabel.BackColor = Color.Transparent;
         _hotkeyLabel.Font = new Font("Segoe UI Semibold", 7.75f);
