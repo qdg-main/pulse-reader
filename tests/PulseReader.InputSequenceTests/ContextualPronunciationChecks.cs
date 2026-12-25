@@ -108,6 +108,19 @@ internal static class ContextualPronunciationChecks
 
     private static void CheckApprovedRulesAndPerOccurrenceReplacement()
     {
+        var mixed = Prepare("Read the report I read yesterday.");
+        var readings = ContextualPronunciationRules.FindTargets(mixed);
+        Assert(readings.Count == 2 && readings[0].Occurrence == 1 && readings[1].Occurrence == 2,
+            "The two occurrences of read were not identified separately.");
+        var resolved = ContextualPronunciationRules.ApplyLabels(mixed, readings,
+            ["BASE_OR_PRESENT", "PAST_OR_PARTICIPLE"]);
+        Assert(resolved.BuildSpokenText() == "[Read](/ɹˈid/) the report I [read](/ɹˈɛd/) yesterday."
+            && resolved.OriginalText == mixed.OriginalText, "Read tense or display text changed.");
+        Assert(ContextualPronunciationRules.ApplyLabels(mixed, readings, ["UNKNOWN", "METAL"]) == mixed,
+            "An unrecognised label changed read.");
+        Assert(ContextualPronunciationRules.FindTargets(Prepare("A reader enjoys reading and rereading.")).Count == 0,
+            "A partial word triggered the read rule.");
+
         const string text =
             "Wind the cable. The pipe contains lead. Reduce the bass. "
             + "Sharpen both axes. I live nearby and broadcast live.";

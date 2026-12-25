@@ -8,47 +8,45 @@ internal static class ContextualPronunciationRules
     [
         new(
             "axes",
-            "CUTTING_TOOLS",
-            "ˈæksɪz",
             [
                 new("COORDINATE_DIMENSIONS", "the plural of axis, meaning graph, coordinate, or rotation dimensions"),
-                new("CUTTING_TOOLS", "the plural of axe, meaning cutting tools")
+                new("CUTTING_TOOLS", "the plural of axe, meaning cutting tools", "ˈæksɪz")
             ]),
         new(
             "bass",
-            "LOW_FREQUENCY_SOUND",
-            "bˈAs",
             [
-                new("LOW_FREQUENCY_SOUND", "low-frequency sound, an instrument, or an audio control"),
+                new("LOW_FREQUENCY_SOUND", "low-frequency sound, an instrument, or an audio control", "bˈAs"),
                 new("FISH", "the fish")
             ]),
         new(
             "lead",
-            "METAL",
-            "lˈɛd",
             [
-                new("METAL", "the chemical element or metal"),
+                new("METAL", "the chemical element or metal", "lˈɛd"),
                 new("GUIDE_OR_FRONT", "to guide, be ahead, or occupy the principal position")
             ]),
         new(
             "wind",
-            "TURN_OR_WRAP",
-            "wˈInd",
             [
-                new("TURN_OR_WRAP", "to turn, wrap, coil, twist, or follow a curving path"),
+                new("TURN_OR_WRAP", "to turn, wrap, coil, twist, or follow a curving path", "wˈInd"),
                 new("MOVING_AIR", "moving air or weather")
             ]),
         new(
             "live",
-            "REAL_TIME_OR_ACTIVE",
-            "lˈIv",
             [
                 new(
                     "RESIDE_OR_REMAIN_ALIVE",
                     "the verb meaning to reside, inhabit a place, or remain alive, including ordinary subject-verb uses, relative clauses such as people who live nearby or people who live abroad, and expressions such as live and learn or long live; choose this for the target in 'people who live abroad' even if a different occurrence later describes a live stream"),
                 new(
                     "REAL_TIME_OR_ACTIVE",
-                    "the adjective or adverb meaning happening in real time, active, connected, or not prerecorded; do not use this label for the ordinary verb meaning reside or remain alive")
+                    "the adjective or adverb meaning happening in real time, active, connected, or not prerecorded; do not use this label for the ordinary verb meaning reside or remain alive", "lˈIv")
+            ]),
+        new(
+            "read",
+            [
+                new("BASE_OR_PRESENT",
+                    "present tense, imperative, infinitive or noun, including read access, read and write permissions, a good read, and verbs in a list governed by can, will, or to", "ɹˈid"),
+                new("PAST_OR_PARTICIPLE",
+                    "past tense or past participle, including completed actions, have already read, was read aloud, or a message marked as read", "ɹˈɛd")
             ])
     ];
 
@@ -105,11 +103,12 @@ internal static class ContextualPronunciationRules
         }
 
         var replacementsByUnit = targets
-            .Select((target, index) => new { Target = target, Label = labels[index] })
-            .Where(item => string.Equals(
-                item.Label,
-                item.Target.Rule.PhonemeLabel,
-                StringComparison.Ordinal))
+            .Select((target, index) => new
+            {
+                Target = target,
+                Phonemes = target.Rule.Labels.FirstOrDefault(label => label.Name == labels[index])?.Phonemes
+            })
+            .Where(item => item.Phonemes is not null)
             .GroupBy(item => item.Target.UnitIndex)
             .ToDictionary(
                 group => group.Key,
@@ -133,7 +132,7 @@ internal static class ContextualPronunciationRules
                 foreach (var replacement in replacements)
                 {
                     var target = replacement.Target;
-                    var phonemeLiteral = $"[{target.SpokenWord}](/{target.Rule.Phonemes}/)";
+                    var phonemeLiteral = $"[{target.SpokenWord}](/{replacement.Phonemes}/)";
                     spoken = string.Concat(
                         spoken.AsSpan(0, target.SpokenStart),
                         phonemeLiteral,
@@ -212,11 +211,12 @@ internal static class ContextualPronunciationRules
 
 internal sealed record ContextualPronunciationRule(
     string Word,
-    string PhonemeLabel,
-    string Phonemes,
-    IReadOnlyList<ContextualPronunciationLabel> Labels);
+    IReadOnlyList<ContextualPronunciationLabel> Labels)
+{
+    public string PhonemeLabel => Labels.First(label => label.Phonemes is not null).Name;
+}
 
-internal sealed record ContextualPronunciationLabel(string Name, string Definition);
+internal sealed record ContextualPronunciationLabel(string Name, string Definition, string? Phonemes = null);
 
 internal sealed record ContextualPronunciationTarget(
     int UnitIndex,
